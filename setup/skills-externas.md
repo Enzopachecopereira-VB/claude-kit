@@ -47,6 +47,12 @@ npx skills add mattpocock/skills -g -a claude-code -y \
   -s grill-me -s grilling -s grill-with-docs -s tdd -s diagnosing-bugs \
   -s code-review -s domain-modeling -s codebase-design -s setup-matt-pocock-skills
 
+# Emil Kowalski — 19 skills de design/animação web (fora: write-swift e animate-expo)
+npx skills add emilkowalski/skills -g -a claude-code -y -s animate animation-performance \n  animation-vocabulary apple-design ask-emil ask-sonner break-ui choreograph emil-design-eng \n  find-animation-opportunities fix-layout-shift gestures improve-animations learn-taste \n  mobile-native pick-ui-library prototype remove-animations review-animations
+
+# taste-skill — design-taste-frontend (anti-slop)
+npx skills add Leonxlnx/taste-skill -g -a claude-code -y
+
 # claude-video — não passa pelo CLI `skills`, tem installer próprio no npm
 npx claude-video-install
 
@@ -90,7 +96,7 @@ Fora do Claude Code também existe o CLI: `claude plugin marketplace add <repo>`
 
 ### impeccable (07/08/2026)
 
-`pbakaus/impeccable` (Apache-2.0). Plugin **4.0.4**: 1 skill, 23 comandos, 4
+`pbakaus/impeccable` (Apache-2.0). Plugin **4.0.4** (atualizado para **4.13.1** em 03/12/2026 com `claude plugin marketplace update impeccable` + `claude plugin update impeccable@impeccable`): 1 skill, 23 comandos, 4
 agentes, 2 hooks, ~527 tokens sempre ativos. O CLI no npm é versionado à parte
 (`impeccable` 3.5.0).
 
@@ -141,6 +147,28 @@ da seção acima: o plugin já a entrega.
 
 O `skills-lock.json` não foi alterado — estas entram como `Source: local`, como
 as da Vercel e do Matt Pocock.
+
+---
+
+## Adicionadas em 03/12/2026 — design sem cara de IA
+
+Frente de design de front: tirar a "cara de IA" das páginas geradas por IA.
+
+| Skill | Origem | Licença |
+|---|---|---|
+| 19 skills do Emil Kowalski: `animate`, `animation-performance`, `animation-vocabulary`, `apple-design`, `ask-emil` (roteador entre elas), `ask-sonner`, `break-ui`, `choreograph`, `emil-design-eng`, `find-animation-opportunities`, `fix-layout-shift`, `gestures`, `improve-animations`, `learn-taste`, `mobile-native`, `pick-ui-library`, `prototype`, `remove-animations`, `review-animations` | `emilkowalski/skills` | MIT |
+| `design-taste-frontend` — atualizada para a **2.5.1** (07/11/2026); a cópia anterior era a v2 com outra estrutura de pastas | `Leonxlnx/taste-skill` | MIT |
+| `impeccable` — plugin atualizado de 4.0.4 para 4.13.1, continua **fora** do espelho | `pbakaus/impeccable` | Apache-2.0 |
+
+Ficaram de fora do repo do Emil: `write-swift` (Swift/iOS) e `animate-expo`
+(React Native) — não são front web. Instale com `-s write-swift animate-expo` se precisar.
+
+Estas 20 entram no `skills-lock.json` com o commit de origem. O CLI as instala
+**copiando** em `~/.claude/skills`; foram movidas para `~/.agents/skills` com
+junction, o mesmo layout do `install-skills.ps1`.
+
+A `design-taste-frontend` registra um Stop hook no próprio frontmatter (o "finish
+gate"); precisa de Node 22+ e Chrome/Edge instalado.
 
 ---
 

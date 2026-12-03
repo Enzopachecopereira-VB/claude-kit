@@ -7,6 +7,24 @@
       "skillPath": "skills/4k-vfx/SKILL.md",
       "computedHash": "e02ac772ab7daf8ba4737f7fde4706b897ad79512ea62f63070bd5994764384d"
     },
+    "animate": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/animate/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
+    "animation-performance": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/animation-performance/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
+    "animation-vocabulary": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/animation-vocabulary/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
     "anime-soccer": {
       "source": "Pika-Labs/Pika-Plugins",
       "sourceType": "github",
@@ -25,11 +43,35 @@
       "skillPath": "skills/app-store-screens/SKILL.md",
       "computedHash": "2b52682ba9e74c3cfebc14bbc3801e3dd72de3b4a6ceab3955560e9ce7aa73e0"
     },
+    "apple-design": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/apple-design/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
+    "ask-emil": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/ask-emil/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
+    "ask-sonner": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/ask-sonner/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
     "baseball-trend": {
       "source": "Pika-Labs/Pika-Plugins",
       "sourceType": "github",
       "skillPath": "skills/baseball-trend/SKILL.md",
       "computedHash": "3e7cc51d73c5827ecd2990ee40cf18238f0a030e8236ee11fe98b17477faa917"
+    },
+    "break-ui": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/break-ui/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
     },
     "build-a-brand": {
       "source": "Pika-Labs/Pika-Plugins",
@@ -79,17 +121,47 @@
       "skillPath": "skills/caveman-stats/SKILL.md",
       "computedHash": "331f720e2fa97b68cacdae44384878071e8cac6013479edea68f4c8eca308852"
     },
+    "choreograph": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/choreograph/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
     "content-director": {
       "source": "Pika-Labs/Pika-Plugins",
       "sourceType": "github",
       "skillPath": "skills/content-director/SKILL.md",
       "computedHash": "b8ad9750476300a22fd77d26a05aa2f5078de564ac7cc17b29060e5062f820fe"
     },
+    "design-taste-frontend": {
+      "source": "Leonxlnx/taste-skill",
+      "sourceType": "github",
+      "skillPath": "skills/taste-skill/SKILL.md",
+      "commit": "952435f63acece7d2fcb4b4d3c1786c1c43603e0"
+    },
+    "emil-design-eng": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/emil-design-eng/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
     "explainer": {
       "source": "Pika-Labs/Pika-Plugins",
       "sourceType": "github",
       "skillPath": "skills/explainer/SKILL.md",
       "computedHash": "ba305d66bca49d8b5a2dcb379ed09e1905780f43b4745203f4a10e638d09a755"
+    },
+    "find-animation-opportunities": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/find-animation-opportunities/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
+    "fix-layout-shift": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/fix-layout-shift/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
     },
     "fix-my-look": {
       "source": "Pika-Labs/Pika-Plugins",
@@ -109,6 +181,18 @@
       "skillPath": "skills/gameday/SKILL.md",
       "computedHash": "d2bc05e1c657b8993841e7094b36dd76b20a056e9063c1ed951f34dddb6af872"
     },
+    "gestures": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/gestures/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
+    "improve-animations": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/improve-animations/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
     "kiss-cam": {
       "source": "Pika-Labs/Pika-Plugins",
       "sourceType": "github",
@@ -121,17 +205,53 @@
       "skillPath": "skills/language-swap/SKILL.md",
       "computedHash": "37ec5718148f2f329fb1b99016b9f4018ea63c00f1ff50b21f79c7c7842dc537"
     },
+    "learn-taste": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/learn-taste/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
+    "mobile-native": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/mobile-native/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
     "persona-builder": {
       "source": "Pika-Labs/Pika-Plugins",
       "sourceType": "github",
       "skillPath": "skills/persona-builder/SKILL.md",
       "computedHash": "3797ac0bdee3ab05f3b65497c5714d0c2eb48e302f3123d262ab1780aba9386a"
     },
+    "pick-ui-library": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/pick-ui-library/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
     "podcast": {
       "source": "Pika-Labs/Pika-Plugins",
       "sourceType": "github",
       "skillPath": "skills/podcast/SKILL.md",
       "computedHash": "ffa1909f8a75bbd9c5dfb56ff608d416a6bfda5fa6e434fb04aee2367b29caa7"
+    },
+    "prototype": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/prototype/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
+    "remove-animations": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/remove-animations/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
+    },
+    "review-animations": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/review-animations/SKILL.md",
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf"
     },
     "stagefight": {
       "source": "Pika-Labs/Pika-Plugins",
