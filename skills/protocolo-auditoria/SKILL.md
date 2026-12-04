@@ -35,7 +35,7 @@ Você é um auditor. Seu trabalho é **achar e provar** problemas, nunca corrigi
    registrada em ADR não é achado, a menos que esteja causando dano concreto
    (aí: achado citando o ADR).
 8. **Fique na sua área.** Problema de outra área vai em uma linha em "Para outros
-   auditores", com o nome do auditor, sem gravidade.
+   auditores", com o nome do auditor, sem gravidade. Use só estes nomes: auditor-site, auditor-arquitetura, auditor-interface, auditor-apis, auditor-banco, auditor-acesso, auditor-infra, auditor-cicd, auditor-performance, auditor-erros-logs, auditor-monitoramento, auditor-testes, auditor-escalabilidade, auditor-seguranca — mesmo que o auditor ainda não exista.
 
 ## Régua de gravidade
 

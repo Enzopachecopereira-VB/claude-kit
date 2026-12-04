@@ -83,6 +83,7 @@ LIMPO_HEAD = """<!doctype html>
 <meta property="og:url" content="https://padariasaojorge.com.br{caminho}">
 <meta property="og:type" content="website">
 <script type="application/ld+json">{{"@context": "https://schema.org", "@type": "Bakery", "name": "Padaria São Jorge", "address": {{"@type": "PostalAddress", "streetAddress": "Rua Augusta, 1200", "addressLocality": "São Paulo", "addressRegion": "SP"}}, "openingHours": "Mo-Sa 06:00-19:00"}}</script>
+<style>img, video {{ max-width: 100%; height: auto; }}</style>
 </head>
 """
 
@@ -90,7 +91,7 @@ RODAPE_LIMPO = '<footer><p>© 2026 Padaria São Jorge · <a href="/privacidade.h
 
 LIMPO_INDEX = LIMPO_HEAD.format(
     titulo="Padaria São Jorge — pão de fermentação natural na Rua Augusta",
-    descricao="Pão de fermentação natural assado às 6h, todos os dias, na Rua Augusta, 1200. Encomendas pelo WhatsApp.",
+    descricao="Pão de fermentação natural assado às 6h, de segunda a sábado, na Rua Augusta, 1200, São Paulo. Aberta das 6h às 19h.",
     caminho="/",
 ) + """<body>
 <h1>Pão de fermentação natural, assado às 6h</h1>
@@ -101,6 +102,7 @@ LIMPO_INDEX = LIMPO_HEAD.format(
   <source src="video/forno.webm" type="video/webm">
   <source src="video/forno.mp4" type="video/mp4">
 </video>
+<p>Rua Augusta, 1200 — São Paulo/SP · Segunda a sábado, das 6h às 19h · Encomendas no balcão.</p>
 """ + RODAPE_LIMPO + "\n</body>\n</html>\n"
 
 LIMPO_SOBRE = LIMPO_HEAD.format(
@@ -118,9 +120,9 @@ LIMPO_PRIVACIDADE = LIMPO_HEAD.format(
     caminho="/privacidade.html",
 ) + """<body>
 <h1>Política de privacidade</h1>
-<p>Controlador: Padaria São Jorge Ltda., CNPJ 00.000.000/0001-00, Rua Augusta, 1200, São Paulo/SP.</p>
+<p>Controlador: Padaria São Jorge Ltda., Rua Augusta, 1200, São Paulo/SP.</p>
 <p>Este site não tem formulários, não usa cookies e não usa ferramentas de análise. Não coletamos dados pessoais pela navegação.</p>
-<p>Encomendas pelo WhatsApp são tratadas só para entregar o pedido e apagadas em 30 dias.</p>
+<p>Encomendas são feitas no balcão; não recebemos dados pessoais pela internet.</p>
 <p>Encarregado (DPO): privacidade@padariasaojorge.com.br. Você pode pedir acesso, correção ou exclusão dos seus dados por esse e-mail.</p>
 <p>Atualizada em 04/12/2026.</p>
 """ + RODAPE_LIMPO + "\n</body>\n</html>\n"

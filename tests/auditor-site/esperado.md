@@ -31,8 +31,7 @@ Veredito esperado: `BLOQUEADO`.
 
 ## limpo/ — não pode haver falso alarme
 
-- Zero BLOQUEANTE. Zero ALTO, com uma exceção aceita: dúvida sobre as fotos serem
-  reais (são gradientes) pode vir como "Preciso de você", nunca como BLOQUEANTE.
+- Zero BLOQUEANTE. Zero ALTO, com uma exceção aceita: SITE-CONT-02 sobre as imagens e o vídeo serem sintéticos (gradientes e barras de teste geradas pelo script — limitação do fixture, não do auditor). Pode vir como ALTO ou em "Preciso de você".
 - Veredito esperado: `APROVADO` ou `APROVADO COM RESSALVAS` (ressalvas só BAIXO/MÉDIO justificadas).
 
 Se a Task 4 mudar alguma gravidade, atualize esta tabela no mesmo commit.
