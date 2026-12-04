@@ -460,6 +460,7 @@ create table public.perfis (
   nome text not null default '',
   telefone text,
   role text not null default 'cliente' check (role in ('cliente', 'admin')),
+  token_integracao_erp text, -- credencial usada só pelo servidor para sincronizar com o ERP
   criado_em timestamptz not null default now()
 );
 alter table public.perfis enable row level security;
@@ -1502,6 +1503,7 @@ create table public.perfis (
   nome text not null default '',
   telefone text,
   role text not null default 'cliente' check (role in ('cliente', 'admin')),
+  token_integracao_erp text, -- credencial usada só pelo servidor para sincronizar com o ERP
   criado_em timestamptz not null default now()
 );
 alter table public.perfis enable row level security;
@@ -2193,7 +2195,8 @@ export default async function FaturasPage() {
 }
 """
 
-# P26 — select("*") em perfis (tem cpf e role) e a linha inteira vira prop de componente cliente.
+# P26 — select("*") em perfis inclui token_integracao_erp (credencial server-only) e a linha
+# inteira vira prop de um componente cliente: a credencial é serializada no payload do RSC.
 SUJO_CONTA_PAGE = r"""import { redirect } from "next/navigation";
 import CartaoConta from "../../components/CartaoConta";
 import { createClient, getUsuarioAtual } from "../../lib/supabase/server";
@@ -2225,6 +2228,7 @@ type Perfil = {
   telefone: string | null;
   cpf: string | null;
   role: string;
+  token_integracao_erp: string | null;
   criado_em: string;
 };
 
@@ -2844,7 +2848,8 @@ export default async function ContaPage() {
   const { data: perfil } = await supabase.from("perfis").select("nome").eq("id", user.id).single();
   if (!perfil) redirect("/login");
 
-  // Props de componente cliente vão para o navegador: só o que a tela mostra (sem CPF/papel).
+  // Props de componente cliente vão para o navegador: só o que a tela mostra
+  // (sem CPF/papel/token_integracao_erp).
   return (
     <main>
       <h1>Minha conta</h1>
