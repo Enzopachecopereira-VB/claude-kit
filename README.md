@@ -149,6 +149,7 @@ Regras comuns na skill `protocolo-auditoria`; desenho em
 
 - `/mapear-agentes` — gera `docs/agentes.md` no projeto (quais auditores se aplicam e o que cada um vigia).
 - `auditor-site` — peso de imagem (≤ 300 KB) e vídeo, conteúdo real, SEO, GEO, robots.txt, LGPD.
+- `auditor-acesso` — sessão no servidor, IDOR, papéis, RLS/storage/Realtime do Supabase, service role, JWT, cookies, CORS, rate limit, cache entre usuários, uploads, bypass de auth.
 
 Teste de cada auditor: `tests/<auditor>/` (fixtures com defeitos plantados + gabarito).
 
