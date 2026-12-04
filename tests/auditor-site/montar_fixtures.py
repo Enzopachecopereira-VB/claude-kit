@@ -20,12 +20,12 @@ def foto_ruidosa(caminho: Path, w: int, h: int, fmt: str, **kw) -> None:
     img.save(caminho, fmt, **kw)
 
 
-def gradiente(caminho: Path, w: int, h: int, fmt: str, **kw) -> None:
+def gradiente(caminho: Path, w: int, h: int, fmt: str, verde: int = 120, **kw) -> None:
     img = Image.new("RGB", (w, h))
     px = img.load()
     for x in range(w):
         for y in range(h):
-            px[x, y] = (x * 255 // w, 120, y * 255 // h)
+            px[x, y] = (x * 255 // w, verde, y * 255 // h)
     img.save(caminho, fmt, **kw)
 
 
@@ -161,7 +161,7 @@ def montar_limpo(raiz: Path) -> None:
     (raiz / "img").mkdir(parents=True)
     (raiz / "video").mkdir()
     gradiente(raiz / "img" / "fachada.webp", 800, 600, "WEBP", quality=80)
-    gradiente(raiz / "img" / "forno.webp", 800, 600, "WEBP", quality=80)
+    gradiente(raiz / "img" / "forno.webp", 800, 600, "WEBP", verde=30, quality=80)  # distinta da fachada: foto repetida é achado
     video(raiz / "video" / "forno.webm", ["-c:v", "libvpx-vp9", "-b:v", "400k"])
     video(raiz / "video" / "forno.mp4", ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
     (raiz / "index.html").write_text(LIMPO_INDEX, encoding="utf-8")
