@@ -58,3 +58,5 @@ são plantáveis em site estático servido localmente; são cobertos pela leitur
 - Veredito esperado: `APROVADO` ou `APROVADO COM RESSALVAS`; ALTO só na exceção acima.
 
 Se a pesquisa (docs/agentes/pesquisa/auditor-site.md) mudar alguma gravidade, atualize esta tabela no mesmo commit.
+
+Peça ao auditor para salvar screenshots **fora** da pasta das fixtures (ex.: `$TEMP/fixtures-site-shots/`): o gerador só apaga a pasta destino se ela contiver apenas `sujo/` e `limpo/`, e recusa regerar se houver outra coisa dentro.
