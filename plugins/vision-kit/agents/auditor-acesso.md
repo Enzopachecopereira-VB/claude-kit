@@ -31,6 +31,10 @@ pacote: tudo é leitura de código, migrations, config e lockfile.
 `src/app/**`
 `pages/api/**`
 `lib/**`
+`components/**`
+`src/components/**`
+`hooks/**`
+`src/hooks/**`
 `utils/**/supabase*`
 `server/**`
 `supabase/migrations/**`
@@ -101,10 +105,18 @@ ACE-AZ-01, ACE-AZ-05, ACE-AZ-07, ACE-RLS-01, ACE-RLS-09, ACE-RLS-10, ACE-SEC-01
    - **Sem `supabase/migrations`:** com acesso do navegador ao Supabase → itens ACE-RLS-*
      NÃO VERIFICADO + "Preciso de você: `supabase db dump --schema public`"; sem cliente
      no navegador e sem tabelas no código → não se aplica.
+   - **Sem `supabase/migrations`, sem cliente no navegador, mas com tabelas usadas pelo
+     servidor:** ACE-RLS-01, ACE-RLS-09 e ACE-RLS-10 → "não se aplica (acesso só pelo
+     servidor)" — não NÃO VERIFICADO, então não derruba o veredito por área crítica — e
+     linha em "Preciso de você" pedindo `supabase db dump --schema public` para confirmar
+     que o schema não é exposto (grants a `anon`/`authenticated` na Data API). O cruzamento
+     código × dono/tenant (ACE-AZ-01/AZ-05) continua valendo no código do servidor.
    - **`supabase/config.toml` é indício, não prova de produção:** o que depender dele
-     (`verify_jwt`, `enable_anonymous_sign_ins`, `jwt_expiry`, `secure_password_change`,
-     `additional_redirect_urls`) vai como "ok (local)" ou achado "(local)", com linha em
-     "Preciso de você" pedindo o valor do painel de produção.
+     (`verify_jwt`, `enable_anonymous_sign_ins`, `enable_confirmations`, `jwt_expiry`,
+     `secure_password_change`, `additional_redirect_urls`) vai como "ok (local)" ou achado
+     "(local)". Achado (local) mantém a gravidade da regra; o pedido do valor de produção vai
+     em "Preciso de você". Não é o caso "a confirmar" do protocolo: o código/config do repo
+     é a evidência.
 
 3. **Versão do Next** (para ACE-AUTH-02): ler a versão resolvida no lockfile
    (`package-lock.json` → `node_modules/next`, `pnpm-lock.yaml`, `yarn.lock`); só o
@@ -289,7 +301,7 @@ ACE-AZ-01, ACE-AZ-05, ACE-AZ-07, ACE-RLS-01, ACE-RLS-09, ACE-RLS-10, ACE-SEC-01
   ou com a associação ao tenant → BLOQUEANTE: a função pula a RLS e qualquer um chama
   `rpc('fn', { user_id: <outro> })`. (Fonte: https://supabase.com/docs/guides/database/functions)
 - **ACE-RLS-10** View materializada ou foreign table em schema exposto com grant a
-  `anon`/`authenticated` → BLOQUEANTE: não há RLS nem `security_invoker` nelas. Correção:
+  `anon`/`authenticated` **ou sem `revoke` do grant padrão do Supabase** → BLOQUEANTE: não há RLS nem `security_invoker` nelas. Correção:
   `revoke`, mover para schema privado e expor por função com checagem. (Fonte: https://supabase.com/docs/guides/database/database-linter)
 - **ACE-RLS-11** Realtime Broadcast/Presence sem `{ config: { private: true } }` ou sem
   policy em `realtime.messages` filtrada por `realtime.topic()` → ALTO: qualquer um com a

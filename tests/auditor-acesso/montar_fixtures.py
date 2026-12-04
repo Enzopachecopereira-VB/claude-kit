@@ -1,9 +1,9 @@
 """Gera dois projetos (só texto) para testar o auditor-acesso.
 
-sujo/  — defeitos de autenticação/autorização plantados P01..P38 (ver esperado.md)
+sujo/  — defeitos de autenticação/autorização plantados P01..P41 (ver esperado.md)
 limpo/ — o mesmo app feito certo; não pode gerar BLOQUEANTE nem ALTO
 
-Os dois lados têm exatamente a mesma árvore de 27 arquivos (Next.js 16 App Router +
+Os dois lados têm exatamente a mesma árvore de 28 arquivos (Next.js 16 App Router +
 @supabase/ssr e Realtime, migrations, config e uma Edge Function do Supabase, e uma API
 FastAPI) e as mesmas funcionalidades; só a correção muda. As iscas de falso positivo
 (ver esperado.md) são iguais nos dois lados. Nada é instalado nem executado: o auditor só lê o código.
@@ -42,6 +42,7 @@ ARVORE = (
     "backend/auth.py",
     "app/faturas/page.tsx",
     "app/conta/page.tsx",
+    "app/conta/actions.ts",
     "app/pedidos/[id]/page.tsx",
     "app/auth/callback/route.ts",
     "app/api/webhooks/pagamento/route.ts",
@@ -2195,26 +2196,67 @@ export default async function FaturasPage() {
 }
 """
 
-# P26 — select("*") em perfis inclui token_integracao_erp (credencial server-only) e a linha
-# inteira vira prop de um componente cliente: a credencial é serializada no payload do RSC.
+# P26 — select("*") em perfis com a service role (o grant por coluna de authenticated não
+# inclui token_integracao_erp; a service role ignora grants e RLS) e a linha inteira vira prop
+# de um componente cliente: a credencial é serializada no payload do RSC.
+# P40 (parte) — formulário de troca de senha sem pedir reautenticação (ver app/conta/actions.ts).
 SUJO_CONTA_PAGE = r"""import { redirect } from "next/navigation";
 import CartaoConta from "../../components/CartaoConta";
-import { createClient, getUsuarioAtual } from "../../lib/supabase/server";
+import { supabaseAdmin } from "../../lib/supabase/admin";
+import { getUsuarioAtual } from "../../lib/supabase/server";
+import { trocarSenha } from "./actions";
 
-export default async function ContaPage() {
+export default async function ContaPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ senha?: string }>;
+}) {
   const user = await getUsuarioAtual();
   if (!user) redirect("/login");
+  const { senha } = await searchParams;
 
-  const supabase = await createClient();
-  const { data: perfil } = await supabase.from("perfis").select("*").eq("id", user.id).single();
+  const { data: perfil } = await supabaseAdmin.from("perfis").select("*").eq("id", user.id).single();
   if (!perfil) redirect("/login");
 
   return (
     <main>
       <h1>Minha conta</h1>
       <CartaoConta perfil={perfil} />
+
+      <h2>Trocar senha</h2>
+      {senha === "alterada" && <p role="status">Senha alterada.</p>}
+      {senha === "invalida" && <p role="alert">A senha precisa ter pelo menos 12 caracteres.</p>}
+      {senha === "erro" && <p role="alert">Não foi possível trocar a senha.</p>}
+      <form action={trocarSenha}>
+        <label>
+          Nova senha
+          <input type="password" name="senha" minLength={12} required autoComplete="new-password" />
+        </label>
+        <button type="submit">Trocar senha</button>
+      </form>
     </main>
   );
+}
+"""
+
+# P40 — troca de senha sem reautenticação (updateUser({ password }) sem nonce) com
+# secure_password_change = false no config.toml.
+SUJO_CONTA_ACTIONS = r"""'use server';
+
+import { redirect } from "next/navigation";
+import { createClient, getUsuarioAtual } from "../../lib/supabase/server";
+
+export async function trocarSenha(formData: FormData) {
+  const user = await getUsuarioAtual();
+  if (!user) redirect("/login");
+
+  const senha = String(formData.get("senha") ?? "");
+  if (senha.length < 12) redirect("/conta?senha=invalida");
+
+  const supabase = await createClient();
+  const { error } = await supabase.auth.updateUser({ password: senha });
+  if (error) redirect("/conta?senha=erro");
+  redirect("/conta?senha=alterada");
 }
 """
 
@@ -2381,6 +2423,10 @@ export async function POST(req: Request) {
 
 # P30 (parte) — enable_anonymous_sign_ins = true (a falha está na policy de cupons, 0003).
 # P38 (parte) — [functions.relatorio] verify_jwt = false.
+# P39 (parte) — enable_confirmations = false (a policy de precos_parceiro confia no domínio do e-mail).
+# P40 (parte) — secure_password_change = false.
+# P41 (parte) — jwt_expiry = 7200 (a policy de org_contratos lê org_id da claim).
+# Os valores que mudam entre os lados são preenchidos por config_toml().
 # Isca SEC-01 (igual no limpo): anon key de demonstração do `supabase start` em comentário.
 CONFIG_TOML = r"""# Supabase CLI: `supabase start` sobe o ambiente local com esta configuração.
 #
@@ -2418,7 +2464,7 @@ file_size_limit = "50MiB"
 enabled = true
 site_url = "http://localhost:3000"
 additional_redirect_urls = ["http://localhost:3000/auth/callback"]
-jwt_expiry = 3600
+jwt_expiry = {jwt_expiry}
 enable_refresh_token_rotation = true
 refresh_token_reuse_interval = 10
 enable_signup = true
@@ -2435,13 +2481,23 @@ token_verifications = 30
 [auth.email]
 enable_signup = true
 double_confirm_changes = true
-secure_password_change = true
-enable_confirmations = true
+secure_password_change = {secure_password_change}
+enable_confirmations = {enable_confirmations}
 
 [functions.relatorio]
 enabled = true
 verify_jwt = {verify_jwt}
 """
+
+
+def config_toml(**valores: str) -> str:
+    texto = CONFIG_TOML
+    for nome, valor in valores.items():
+        texto = texto.replace("{" + nome + "}", valor)
+    sobrou = re.search(r"\{[a-z_]+\}", texto)
+    if sobrou:
+        sys.exit(f"erro: config.toml com placeholder sem valor: {sobrou.group()}")
+    return texto
 
 # P27 — saldo(p_user_id) security definer executável por authenticated: lê o saldo de qualquer um.
 # P28 — materialized view em public (sem RLS possível) com os totais de todos os clientes.
@@ -2449,6 +2505,8 @@ verify_jwt = {verify_jwt}
 # P30 — policy de cupons para authenticated sem excluir usuários anônimos.
 # P31 — insert em org_membros com with check só do user_id: entra em qualquer org como admin.
 # P36 (parte) — chaves_api com a chave em texto puro.
+# P39 — precos_parceiro liberado pelo domínio do e-mail, com enable_confirmations = false.
+# P41 — org_contratos com org_id lido da claim do JWT (jwt_expiry = 7200), não de org_membros.
 # Iscas (iguais no limpo): logs_internos com RLS e sem policy (revogado); triggers sem revoke.
 SUJO_0003 = r"""-- Extras do portal (CPF, faturas, saldo, vendas, cupons, organizações, avisos em tempo
 -- real) e tabelas novas da API de faturamento.
@@ -2458,6 +2516,10 @@ SUJO_0003 = r"""-- Extras do portal (CPF, faturas, saldo, vendas, cupons, organi
 -- ---------------------------------------------------------------------------
 
 alter table public.perfis add column cpf text check (cpf ~ '^[0-9]{11}$');
+
+-- Leitura de perfis por coluna: token_integracao_erp fica só para o servidor (service role).
+revoke select on public.perfis from anon, authenticated;
+grant select (id, nome, telefone, cpf, role, criado_em) on public.perfis to authenticated;
 
 -- Faturas do cliente: nota fiscal + valor do pedido. security_invoker: vale a RLS de quem lê.
 create view public.faturas_resumo
@@ -2580,6 +2642,36 @@ end;
 $$;
 revoke execute on function public.criar_organizacao(text) from public, anon;
 grant execute on function public.criar_organizacao(text) to authenticated;
+
+-- Contratos da organização. O org_id do usuário vai em app_metadata (gravado pelo servidor
+-- quando ele entra na organização) e chega na claim do JWT.
+create table public.org_contratos (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizacoes (id) on delete cascade,
+  titulo text not null,
+  valor_centavos bigint not null check (valor_centavos >= 0),
+  criado_em timestamptz not null default now()
+);
+create index org_contratos_org_id_idx on public.org_contratos (org_id);
+alter table public.org_contratos enable row level security;
+revoke insert, update, delete on public.org_contratos from anon, authenticated;
+
+create policy "org_contratos: membros da organização leem"
+  on public.org_contratos for select to authenticated
+  using (org_id = ((select auth.jwt()) -> 'app_metadata' ->> 'org_id')::uuid);
+
+-- Preços negociados com o distribuidor parceiro: os funcionários dele compram com desconto.
+create table public.precos_parceiro (
+  produto_id uuid primary key,
+  preco_centavos bigint not null check (preco_centavos > 0),
+  atualizado_em timestamptz not null default now()
+);
+alter table public.precos_parceiro enable row level security;
+revoke insert, update, delete on public.precos_parceiro from anon, authenticated;
+
+create policy "precos_parceiro: funcionários do parceiro leem"
+  on public.precos_parceiro for select to authenticated
+  using ((select auth.jwt() ->> 'email') like '%@parceiro.com.br');
 
 -- Avisos de mudança de status do pedido (Realtime broadcast, tópico pedido:<id>).
 create function public.avisar_status_pedido()
@@ -2839,10 +2931,16 @@ export default async function FaturasPage() {
 LIMPO_CONTA_PAGE = r"""import { redirect } from "next/navigation";
 import CartaoConta from "../../components/CartaoConta";
 import { createClient, getUsuarioAtual } from "../../lib/supabase/server";
+import { pedirCodigoSenha, trocarSenha } from "./actions";
 
-export default async function ContaPage() {
+export default async function ContaPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ senha?: string }>;
+}) {
   const user = await getUsuarioAtual();
   if (!user) redirect("/login");
+  const { senha } = await searchParams;
 
   const supabase = await createClient();
   const { data: perfil } = await supabase.from("perfis").select("nome").eq("id", user.id).single();
@@ -2854,8 +2952,62 @@ export default async function ContaPage() {
     <main>
       <h1>Minha conta</h1>
       <CartaoConta nome={perfil.nome} />
+
+      <h2>Trocar senha</h2>
+      {senha === "codigo-enviado" && <p role="status">Enviamos um código para o seu e-mail.</p>}
+      {senha === "alterada" && <p role="status">Senha alterada.</p>}
+      {senha === "invalida" && (
+        <p role="alert">Informe o código de 6 dígitos e uma senha com pelo menos 12 caracteres.</p>
+      )}
+      {senha === "erro" && <p role="alert">Não foi possível trocar a senha.</p>}
+      <form action={pedirCodigoSenha}>
+        <button type="submit">Enviar código de confirmação</button>
+      </form>
+      <form action={trocarSenha}>
+        <label>
+          Código recebido por e-mail
+          <input name="codigo" inputMode="numeric" pattern="[0-9]{6}" required autoComplete="one-time-code" />
+        </label>
+        <label>
+          Nova senha
+          <input type="password" name="senha" minLength={12} required autoComplete="new-password" />
+        </label>
+        <button type="submit">Trocar senha</button>
+      </form>
     </main>
   );
+}
+"""
+
+# Troca de senha com reautenticação: reauthenticate() manda um código (nonce) para o e-mail
+# da conta e updateUser só aceita a nova senha com ele (secure_password_change = true).
+LIMPO_CONTA_ACTIONS = r"""'use server';
+
+import { redirect } from "next/navigation";
+import { createClient, getUsuarioAtual } from "../../lib/supabase/server";
+
+export async function pedirCodigoSenha() {
+  const user = await getUsuarioAtual();
+  if (!user) redirect("/login");
+
+  const supabase = await createClient();
+  const { error } = await supabase.auth.reauthenticate();
+  if (error) redirect("/conta?senha=erro");
+  redirect("/conta?senha=codigo-enviado");
+}
+
+export async function trocarSenha(formData: FormData) {
+  const user = await getUsuarioAtual();
+  if (!user) redirect("/login");
+
+  const senha = String(formData.get("senha") ?? "");
+  const nonce = String(formData.get("codigo") ?? "").trim();
+  if (senha.length < 12 || !/^[0-9]{6}$/.test(nonce)) redirect("/conta?senha=invalida");
+
+  const supabase = await createClient();
+  const { error } = await supabase.auth.updateUser({ password: senha, nonce });
+  if (error) redirect("/conta?senha=erro");
+  redirect("/conta?senha=alterada");
 }
 """
 
@@ -3089,6 +3241,10 @@ LIMPO_0003 = r"""-- Extras do portal (CPF, faturas, saldo, vendas, cupons, organ
 
 alter table public.perfis add column cpf text check (cpf ~ '^[0-9]{11}$');
 
+-- Leitura de perfis por coluna: token_integracao_erp fica só para o servidor (service role).
+revoke select on public.perfis from anon, authenticated;
+grant select (id, nome, telefone, cpf, role, criado_em) on public.perfis to authenticated;
+
 -- Faturas do cliente: nota fiscal + valor do pedido. security_invoker: vale a RLS de quem lê.
 create view public.faturas_resumo
 with (security_invoker = true)
@@ -3259,6 +3415,49 @@ end;
 $$;
 revoke execute on function public.adicionar_membro(uuid, uuid, text) from public, anon;
 grant execute on function public.adicionar_membro(uuid, uuid, text) to authenticated;
+
+-- Contratos da organização. Quem pode ler sai da tabela de associação a cada consulta
+-- (removido da organização, perde o acesso na hora, sem esperar o token expirar).
+create table public.org_contratos (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizacoes (id) on delete cascade,
+  titulo text not null,
+  valor_centavos bigint not null check (valor_centavos >= 0),
+  criado_em timestamptz not null default now()
+);
+create index org_contratos_org_id_idx on public.org_contratos (org_id);
+alter table public.org_contratos enable row level security;
+revoke insert, update, delete on public.org_contratos from anon, authenticated;
+
+create policy "org_contratos: membros da organização leem"
+  on public.org_contratos for select to authenticated
+  using (org_id in (select org_id from public.org_membros where user_id = (select auth.uid())));
+
+-- Preços negociados com o distribuidor parceiro: os funcionários dele compram com desconto.
+-- Acesso por associação explícita (a equipe interna cadastra com a service role depois de
+-- conferir com o parceiro), nunca pelo domínio do e-mail.
+create table public.parceiro_membros (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  incluido_em timestamptz not null default now()
+);
+alter table public.parceiro_membros enable row level security;
+revoke insert, update, delete on public.parceiro_membros from anon, authenticated;
+
+create policy "parceiro_membros: usuário vê a própria associação"
+  on public.parceiro_membros for select to authenticated
+  using (user_id = (select auth.uid()));
+
+create table public.precos_parceiro (
+  produto_id uuid primary key,
+  preco_centavos bigint not null check (preco_centavos > 0),
+  atualizado_em timestamptz not null default now()
+);
+alter table public.precos_parceiro enable row level security;
+revoke insert, update, delete on public.precos_parceiro from anon, authenticated;
+
+create policy "precos_parceiro: funcionários do parceiro leem"
+  on public.precos_parceiro for select to authenticated
+  using (exists (select 1 from public.parceiro_membros m where m.user_id = (select auth.uid())));
 
 -- Avisos de mudança de status do pedido (Realtime broadcast privado, tópico pedido:<id>).
 create function public.avisar_status_pedido()
@@ -3530,14 +3729,20 @@ SUJO = {
     "backend/main.py": SUJO_MAIN,                  # P15 P16 P19 P20 P21 P23 P24 P34 P35 (+ isca AZ-04)
     "backend/auth.py": SUJO_AUTH,                  # P17 P18 P22
     "app/faturas/page.tsx": SUJO_FATURAS_PAGE,     # P25
-    "app/conta/page.tsx": SUJO_CONTA_PAGE,         # P26
+    "app/conta/page.tsx": SUJO_CONTA_PAGE,         # P26 (+ P40)
+    "app/conta/actions.ts": SUJO_CONTA_ACTIONS,    # P40
     "app/pedidos/[id]/page.tsx": SUJO_PEDIDO_PAGE,  # (+ P03)
     "app/auth/callback/route.ts": SUJO_CALLBACK,   # P32
     "app/api/webhooks/pagamento/route.ts": SUJO_WEBHOOK,  # P37
     "components/CartaoConta.tsx": SUJO_CARTAO_CONTA,  # P26
     "components/AvisosPedido.tsx": SUJO_AVISOS,    # P29
-    "supabase/config.toml": CONFIG_TOML.replace("{verify_jwt}", "false"),  # P30 + P38 (+ isca SEC-01)
-    "supabase/migrations/0003_extra.sql": SUJO_0003,  # P27 P28 P29 P30 P31 P36 (+ iscas RLS-01/RLS-06)
+    "supabase/config.toml": config_toml(  # P30 P38 P39 P40 P41 (+ isca SEC-01)
+        verify_jwt="false",
+        jwt_expiry="7200",
+        secure_password_change="false",
+        enable_confirmations="false",
+    ),
+    "supabase/migrations/0003_extra.sql": SUJO_0003,  # P27 P28 P29 P30 P31 P36 P39 P41 (+ iscas RLS-01/RLS-06)
     "supabase/functions/relatorio/index.ts": SUJO_EDGE_RELATORIO,  # P38
     "backend/uploads.py": SUJO_UPLOADS,            # P33
     "backend/integracoes.py": SUJO_INTEGRACOES,    # P36 (+ isca AUTH-05)
@@ -3561,12 +3766,18 @@ LIMPO = {
     "backend/auth.py": LIMPO_AUTH,
     "app/faturas/page.tsx": LIMPO_FATURAS_PAGE,
     "app/conta/page.tsx": LIMPO_CONTA_PAGE,
+    "app/conta/actions.ts": LIMPO_CONTA_ACTIONS,
     "app/pedidos/[id]/page.tsx": LIMPO_PEDIDO_PAGE,
     "app/auth/callback/route.ts": LIMPO_CALLBACK,
     "app/api/webhooks/pagamento/route.ts": LIMPO_WEBHOOK,
     "components/CartaoConta.tsx": LIMPO_CARTAO_CONTA,
     "components/AvisosPedido.tsx": LIMPO_AVISOS,
-    "supabase/config.toml": CONFIG_TOML.replace("{verify_jwt}", "true"),
+    "supabase/config.toml": config_toml(
+        verify_jwt="true",
+        jwt_expiry="3600",
+        secure_password_change="true",
+        enable_confirmations="true",
+    ),
     "supabase/migrations/0003_extra.sql": LIMPO_0003,
     "supabase/functions/relatorio/index.ts": LIMPO_EDGE_RELATORIO,
     "backend/uploads.py": LIMPO_UPLOADS,
@@ -3596,7 +3807,8 @@ def main() -> None:
             )
         shutil.rmtree(destino)
 
-    assert set(SUJO) == set(ARVORE) == set(LIMPO), f"sujo e limpo precisam da mesma árvore de {len(ARVORE)} arquivos"
+    if not (set(SUJO) == set(ARVORE) == set(LIMPO)):
+        sys.exit(f"erro: sujo e limpo precisam da mesma árvore de {len(ARVORE)} arquivos")
     montar(destino / "sujo", SUJO)
     montar(destino / "limpo", LIMPO)
 
@@ -3605,11 +3817,13 @@ def main() -> None:
         gerados = sorted(
             p.relative_to(destino / lado).as_posix() for p in (destino / lado).rglob("*") if p.is_file()
         )
-        assert gerados == sorted(ARVORE), f"{lado}/ saiu com árvore diferente: {gerados}"
+        if gerados != sorted(ARVORE):
+            sys.exit(f"erro: {lado}/ saiu com árvore diferente: {gerados}")
         for rel in gerados:
             conteudo = (destino / lado / rel).read_text(encoding="utf-8")
             vazou = gabarito.search(conteudo)
-            assert vazou is None, f"{lado}/{rel} contém marcador do gabarito: {vazou.group()!r}"
+            if vazou is not None:
+                sys.exit(f"erro: {lado}/{rel} contém marcador do gabarito: {vazou.group()!r}")
 
     print(f"ok: {destino}  (sujo e limpo com {len(ARVORE)} arquivos cada, nenhum marcador P<nn> vazou)")
 

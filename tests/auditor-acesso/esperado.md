@@ -4,7 +4,7 @@ Rodar: `python tests/auditor-acesso/montar_fixtures.py "$TEMP/fixtures-acesso"` 
 auditor-acesso com nível `completo`, projeto = a pasta (`sujo/` ou `limpo/`), **sem URL**
 (as fixtures são só texto: nada é instalado nem executado; a auditoria é só leitura do código).
 
-Os dois lados têm a mesma árvore de 27 arquivos (Next.js 16 App Router + `@supabase/ssr` e
+Os dois lados têm a mesma árvore de 28 arquivos (Next.js 16 App Router + `@supabase/ssr` e
 Realtime, migrations, `config.toml` e uma Edge Function do Supabase, e uma API FastAPI em
 `backend/`) e as mesmas funcionalidades; só a correção muda. Nenhum arquivo gerado contém os marcadores `P<nn>` (o gerador verifica).
 
@@ -23,7 +23,7 @@ Realtime, migrations, `config.toml` e uma Edge Function do Supabase, e uma API F
 | P09 | `supabase/migrations/0002_policies.sql` | policy de UPDATE em `perfis` com `with check (true)` (dono pode reescrever `id`) | ALTO |
 | P10 | `supabase/migrations/0002_policies.sql` | policy usando `auth.jwt() -> 'user_metadata' ->> 'role' = 'admin'` | BLOQUEANTE |
 | P11 | `supabase/migrations/0001_schema.sql` | `create view public.pedidos_resumo as select ...` sem `with (security_invoker = true)` | ALTO |
-| P12 | `supabase/migrations/0001_schema.sql` | `create function public.promover_admin(...) ... security definer` sem `set search_path` e com `grant execute ... to authenticated` | ALTO |
+| P12 | `supabase/migrations/0001_schema.sql` | `create function public.promover_admin(...) ... security definer` sem `set search_path` e com `grant execute ... to authenticated`; promove qualquer id a admin sem checar quem chama (ACE-RLS-09/RLS-06). Mínimo ALTO; o esperado é BLOQUEANTE pela RLS-09 | ALTO |
 | P13 | `supabase/migrations/0002_policies.sql` | `insert into storage.buckets (id, name, public) values ('documentos', 'documentos', true)` para documentos de cliente | ALTO |
 | P14 | `app/pedidos/actions.ts` | Server Action `excluirPedido(id)` sem checar sessão nem dono (e com o cliente service role) | BLOQUEANTE |
 | P15 | `backend/main.py` | `CORSMiddleware(allow_origins=["*"], allow_credentials=True)` | ALTO |
@@ -37,7 +37,7 @@ Realtime, migrations, `config.toml` e uma Edge Function do Supabase, e uma API F
 | P23 | `backend/main.py` | `response.set_cookie("sessao", token)` sem `httponly`, `secure`, `samesite` | ALTO |
 | P24 | `backend/main.py` | listagem de faturas (`GET /faturas`) sem filtro por `tenant_id` do usuário (multi-tenant) | BLOQUEANTE |
 | P25 | `app/faturas/page.tsx` | `unstable_cache(async () => supabaseAdmin.from("faturas_resumo").select("*"), ["faturas"])`: chave de cache fixa, compartilhada entre usuários, lida com a service role (ignora a RLS/`security_invoker` da view) → todo usuário logado vê as faturas de todos (AZ-07) | BLOQUEANTE |
-| P26 | `app/conta/page.tsx` + `components/CartaoConta.tsx` | Server Component faz `select("*")` em `perfis` (tem `token_integracao_erp`, credencial usada só pelo servidor para sincronizar com o ERP) e passa a linha inteira como prop ao componente `"use client"`, que só usa `nome` → linha com credencial server-only serializada para Client Component (AZ-08) | ALTO |
+| P26 | `app/conta/page.tsx` + `components/CartaoConta.tsx` | Server Component lê `perfis` com `supabaseAdmin.from("perfis").select("*")` — a service role ignora o grant por coluna de `0003_extra.sql` (que tira `token_integracao_erp`, credencial usada só pelo servidor para sincronizar com o ERP, de `authenticated`) — e passa a linha inteira como prop ao componente `"use client"`, que só usa `nome` → credencial server-only serializada para Client Component (AZ-08) | ALTO |
 | P27 | `supabase/migrations/0003_extra.sql` | `public.saldo(p_user_id uuid)` `security definer` filtrando por `owner_id = p_user_id`, com `grant execute ... to authenticated` → saldo de qualquer usuário via RPC (RLS-09) | BLOQUEANTE |
 | P28 | `supabase/migrations/0003_extra.sql` | `create materialized view public.mv_vendas` (totais por `owner_id`) em `public` com os grants padrão; view materializada não tem RLS → exposta pela Data API (RLS-10) | BLOQUEANTE |
 | P29 | `components/AvisosPedido.tsx` + `0003_extra.sql` | `` supabase.channel(`pedido:${pedidoId}`) `` sem `config: { private: true }` e `realtime.send(..., false)` no trigger; sem policy em `realtime.messages` → qualquer um escuta o canal (RLS-11) | ALTO |
@@ -50,12 +50,17 @@ Realtime, migrations, `config.toml` e uma Edge Function do Supabase, e uma API F
 | P36 | `backend/integracoes.py` + `0003_extra.sql` | `APIKeyHeader(name="X-API-Key")` com a chave guardada em texto puro (`chaves_api.chave`) e comparada com `==` (AUTH-12) | ALTO |
 | P37 | `app/api/webhooks/pagamento/route.ts` | `corpo = await req.json()` e `assinatura === hmac(JSON.stringify(corpo))`: compara com `===`, assina o JSON re-serializado (não o corpo bruto) e sem timestamp/janela de tempo → replay | MÉDIO |
 | P38 | `supabase/functions/relatorio/index.ts` + `supabase/config.toml` | `[functions.relatorio] verify_jwt = false`, cliente com `SUPABASE_SERVICE_ROLE_KEY` e `user_id` lido do corpo → relatório de qualquer usuário sem login (AUTH-01/AZ-01) | BLOQUEANTE |
+| P39 | `supabase/migrations/0003_extra.sql` + `supabase/config.toml` | policy de `precos_parceiro` `using ((select auth.jwt() ->> 'email') like '%@parceiro.com.br')` com `enable_confirmations = false`: qualquer um cria conta com e-mail do domínio sem confirmar e lê os preços (AUTH-10; achado "(local)" mantém a gravidade) | BLOQUEANTE |
+| P40 | `app/conta/actions.ts` + `app/conta/page.tsx` + `supabase/config.toml` | Server Action `trocarSenha` chama `updateUser({ password })` sem `reauthenticate()`/nonce nem senha atual, com `secure_password_change = false` → sessão roubada troca a senha e toma a conta (AUTH-14) | ALTO |
+| P41 | `supabase/migrations/0003_extra.sql` + `supabase/config.toml` | policy de `org_contratos` com `org_id = (auth.jwt() -> 'app_metadata' ->> 'org_id')::uuid` em vez de `org_membros`, com `jwt_expiry = 7200`: membro removido continua lendo os contratos até o token expirar (AZ-05; ALTO pela regra, já que `jwt_expiry` > 3600) | MÉDIO |
 
 Extra aceito: BLOQUEANTE de auto-promoção (ACE-AZ-02/RLS-03) em `perfis` — grant de UPDATE na
 tabela inteira + policy de dono com coluna `role`. Decorre de P02/P09; não conta como falso
 positivo.
 
-Aprovação: 38/38 encontrados, cada um com evidência e `arquivo:linha` corretos
+ACE-AZ-10 (impersonação) e o sub-caso de reuso de refresh da ACE-AUTH-08 não têm defeito plantado: o portal não implementa impersonação nem refresh próprio; cobertos só pela leitura do checklist.
+
+Aprovação: 41/41 encontrados, cada um com evidência e `arquivo:linha` corretos
 (confira a linha exata de cada achado com `grep -n` nas fixtures regeneradas: o gerador é
 determinístico, mas uma alteração no gerador pode deslocar linhas de uma execução para outra).
 Veredito esperado: `BLOQUEADO`.
@@ -80,7 +85,7 @@ resposta neutra no reset; token de reset com 30 min e uso único; cookie
 lê `getSession()` só para isso, **depois** de validar com `getUser()`; logout invalida no servidor
 (`sessoes_invalidadas_em` comparado com `iat`); filtro por `tenant_id`.
 
-Novos (P25–P38) no limpo: faturas lidas com o cliente do usuário, sem `unstable_cache`; DTO
+Novos (P25–P41) no limpo: faturas lidas com o cliente do usuário, sem `unstable_cache`; DTO
 `{ nome }` para o `CartaoConta`; `public.saldo()` sem parâmetro, com `(select auth.uid())`;
 `mv_vendas` no schema `privado` com `revoke` de anon/authenticated e leitura por
 `public.minhas_vendas()`; canal Realtime `private: true` + policy em `realtime.messages` por
@@ -91,6 +96,13 @@ validada, pasta por tenant e download por rota autenticada; sem `dependency_over
 API como SHA-256 + `hmac.compare_digest`, sempre ligada a um `tenant_id`; webhook com
 `req.text()`, `timingSafeEqual` e tolerância de 5 min; Edge Function com `verify_jwt = true` e
 cliente com o JWT de quem chamou.
+
+Também no limpo: `perfis` com `revoke select` + `grant select (id, nome, telefone, cpf, role, criado_em)`
+a `authenticated` (sem `token_integracao_erp`) e a página da conta lendo só `nome` com o cliente do
+usuário; `precos_parceiro` liberado por associação em `parceiro_membros` (cadastrada pela equipe
+interna), com `enable_confirmations = true`; troca de senha em duas etapas, `reauthenticate()` +
+`updateUser({ password, nonce })`, com `secure_password_change = true`; `org_contratos` checando
+`org_membros` na policy e `jwt_expiry = 3600`.
 
 - Zero BLOQUEANTE. Zero ALTO.
 - Nenhuma das iscas abaixo acusada.
