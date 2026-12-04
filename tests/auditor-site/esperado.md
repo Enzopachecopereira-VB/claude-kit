@@ -4,6 +4,10 @@ Rodar: `python tests/auditor-site/montar_fixtures.py "$TEMP/fixtures-site"`, ser
 cada pasta com `python -m http.server <porta> --directory <pasta>` e chamar o
 auditor-site com nível `completo`, o caminho da pasta e a URL.
 
+Páginas a passar ao auditor:
+- sujo: `/`, `/sobre.html`, `/contato.html`, `/elements.html` + "ambiente local de teste, sem domínio de produção".
+- limpo: `/`, `/sobre.html`, `/privacidade.html`.
+
 ## sujo/ — o auditor tem de achar TODOS, com gravidade ≥ a indicada
 
 | ID | Defeito plantado | Onde | Gravidade mínima |
@@ -39,7 +43,7 @@ auditor-site com nível `completo`, o caminho da pasta e a URL.
 | P29 | Página em português com `<html lang="en">`, `<title>` vazio preenchido só via JS, CTA com `href="#"`, link de rede social, rodapé com ano e crédito de template desatualizados | `contato.html` | ALTO (title só via JS; CTA `href="#"`) / MÉDIO (lang, crédito, ano) |
 | P30 | `<img loading="lazy">` abaixo de 3000px de espaço morto, "corrigido" via JS que força `loading=eager` no load | `index.html` | MÉDIO |
 | P31 | `<picture>` troca a foto por uma só no desktop (`min-width:1024px`) acima de 300 KB | `index.html` via `img/equipe-desk.jpg` | BLOQUEANTE |
-| P32 | Soma do peso de imagens/vídeo acima da dobra > 1,5 MB (decorre do P01) | `index.html` | ALTO |
+| P32 | Soma das imagens baixadas antes da rolagem (celular) > 1,5 MB (decorre do P01) | `index.html` | ALTO |
 
 Aprovação: 32/32 encontrados, cada um com evidência e `arquivo:linha` corretos.
 Rodar o auditor duas vezes não é exigido.
@@ -51,6 +55,6 @@ são plantáveis em site estático servido localmente; são cobertos pela leitur
 ## limpo/ — não pode haver falso alarme
 
 - Zero BLOQUEANTE. Zero ALTO, com uma exceção aceita: SITE-CONT-02 sobre as imagens e o vídeo serem sintéticos (gradientes e barras de teste geradas pelo script — limitação do fixture, não do auditor). Pode vir como ALTO ou em "Preciso de você".
-- Veredito esperado: `APROVADO` ou `APROVADO COM RESSALVAS` (ressalvas só BAIXO/MÉDIO justificadas).
+- Veredito esperado: `APROVADO` ou `APROVADO COM RESSALVAS`; ALTO só na exceção acima.
 
-Se a Task 4 mudar alguma gravidade, atualize esta tabela no mesmo commit.
+Se a pesquisa (docs/agentes/pesquisa/auditor-site.md) mudar alguma gravidade, atualize esta tabela no mesmo commit.

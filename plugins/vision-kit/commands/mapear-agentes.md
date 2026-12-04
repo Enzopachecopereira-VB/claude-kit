@@ -7,8 +7,15 @@ Gere ou atualize o mapa de auditores do projeto em `$ARGUMENTS` (vazio = diretó
 
 ## 1. Descobrir os auditores instalados
 
-Liste `~/.claude/agents/auditor-*.md` (Glob com o caminho absoluto do HOME). De
-cada um, leia o `name`, a seção `## Sinais de aplicação` e a `## Globs padrão`.
+Liste, com Glob usando o caminho absoluto do HOME, os dois lugares:
+- `~/.claude/agents/auditor-*.md`;
+- o cache de plugins `~/.claude/plugins/cache/*/vision-kit/*/agents/auditor-*.md`
+  (máquinas consumidoras instalam o plugin, sem junction para `~/.claude/agents`).
+
+Deduplique por `name`: entre versões do plugin, use a pasta de versão mais alta;
+se o mesmo `name` existir em `~/.claude/agents` e no cache, `~/.claude/agents`
+vence. De cada auditor resultante, leia o `name`, a seção `## Sinais de aplicação`
+e a `## Globs padrão`.
 Os auditores possíveis são **os que existem no disco**, nunca uma lista de memória.
 
 ## 2. Reconhecer o projeto (só leitura)
@@ -31,7 +38,8 @@ específicas do projeto que pertençam à área.
 ## 4. Escrever `docs/agentes.md`
 
 Se o arquivo já existe: preserve **literalmente** a seção `## Ajustes manuais`
-e mostre ao usuário o que muda nas outras seções antes de gravar.
+e mostre ao usuário o que muda nas outras seções antes de gravar, e espere a
+confirmação dele.
 
 ```markdown
 # Mapa de auditores — <nome do projeto>
@@ -49,7 +57,7 @@ Gerado por `/mapear-agentes` em <AAAA-MM-DD>. Pode editar; a seção
 
 ## Como usar
 - Fim de tarefa: rodar os auditores cujos globs casam com `git diff --name-only`.
-- Antes de merge/PR/deploy: `/auditar-projeto`.
+- Antes de merge/PR/deploy: `/auditar-projeto` (em breve) — até lá, rode cada auditor que se aplica com nível completo.
 
 ## Ajustes manuais
 <vazio na primeira geração>

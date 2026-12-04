@@ -107,7 +107,7 @@ Seções vazias ficam com "Nenhum." — nunca removidas.
 
 ## Contrato de todo agente auditor-*
 
-Todo arquivo `auditor-*.md` tem, nesta ordem, as seções:
+Todo arquivo `auditor-*.md` tem, nesta ordem relativa (outras seções, como 'Como trabalhar', podem vir entre elas), as seções:
 `## Sinais de aplicação` (como saber que o auditor se aplica a um projeto),
 `## Globs padrão` (lista de globs, um por linha, em crase),
 `## Áreas críticas` (ids do checklist cujo NÃO VERIFICADO bloqueia),

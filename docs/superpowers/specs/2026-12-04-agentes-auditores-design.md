@@ -1,6 +1,6 @@
 # Agentes auditores — design
 
-Data: 04/12/2026 · Kit: `plugins/vision-kit` · Status: aguardando revisão do Enzo
+Data: 04/12/2026 · Kit: `plugins/vision-kit` · Status: aprovado pelo Enzo; plano 1 (base comum + auditor-site) executado
 
 ## Objetivo
 
@@ -68,6 +68,7 @@ Fonte: https://supabase.com/docs/guides/database/postgres/row-level-security
 
 Todo relatório termina com **"O que eu verifiquei"** (lista explícita) e
 **"O que ficou fora"** — o silêncio não pode ser lido como aprovação.
+O 'O que ficou fora' virou as seções 'Não verificado' e 'Para outros auditores' do protocolo.
 
 ### Fluxo
 
@@ -102,7 +103,8 @@ Ferramentas: Read, Grep, Glob, Bash, WebSearch, WebFetch, Playwright.
 - **Conteúdo real / anti-AI-slop:** fotos e vídeos reais (não stock genérico nem
   imagem gerada óbvia), sem texto-placeholder, sem os padrões de "cara de IA".
   Usa `design-taste-frontend`, `impeccable` (audit) e o histórico do Enzo
-  (marca nos fundos, nenhuma foto repetida).
+  (nenhuma foto repetida). 'marca nos fundos' é critério de design (skills
+  design-taste-frontend/impeccable), não de auditoria — fica fora do auditor-site.
 - **SEO:** title/description únicos por página, canonical, Open Graph/Twitter,
   `sitemap.xml`, headings, `alt`, dados estruturados (JSON-LD) válidos, `hreflang`
   se multilíngue, Core Web Vitals.

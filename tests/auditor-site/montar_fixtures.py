@@ -4,6 +4,12 @@ sujo/  — defeitos plantados P01..P32 (ver esperado.md)
 limpo/ — o mesmo site feito certo; não pode gerar BLOQUEANTE
 
 Uso: python montar_fixtures.py <destino>
+
+<destino> só é apagado se não existir, estiver vazio ou contiver apenas `sujo`/`limpo`
+(saída de uma execução anterior); qualquer outra coisa dentro dele faz o script parar
+sem apagar nada.
+
+Requisitos: Python >= 3.9, Pillow, e ffmpeg no PATH com libx264 e libvpx-vp9.
 """
 import random
 import shutil
@@ -54,7 +60,9 @@ def favicon_ruidoso(caminho: Path, lado: int) -> None:
     try:
         img.save(caminho, "ICO", sizes=[(lado, lado)], bitmap_format="bmp")
     except TypeError:
-        # Pillow sem suporte a bitmap_format: grava o BMP de ruído com extensão .ico mesmo.
+        # Rede de segurança caso alguma versão rejeite o argumento. Atenção: Pillow < 10.1
+        # NÃO cai aqui — ignora `bitmap_format` em silêncio e grava PNG dentro do ICO.
+        # Quem garante o P18 é o assert de tamanho (> 100 KB) no main().
         img.save(caminho, "BMP")
 
 
@@ -278,8 +286,20 @@ def montar_limpo(raiz: Path) -> None:
 
 
 def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit("uso: python montar_fixtures.py <destino>")
+    if shutil.which("ffmpeg") is None:
+        sys.exit("erro: ffmpeg não encontrado no PATH (precisa de libx264 e libvpx-vp9).")
     destino = Path(sys.argv[1])
     if destino.exists():
+        if not destino.is_dir():
+            sys.exit(f"erro: {destino} existe e não é pasta; nada foi apagado.")
+        estranhos = sorted(p.name for p in destino.iterdir() if p.name not in ("sujo", "limpo"))
+        if estranhos:
+            sys.exit(
+                f"erro: {destino} contém outras coisas além de sujo/limpo ({', '.join(estranhos)}); "
+                "nada foi apagado. Use uma pasta nova ou vazia."
+            )
         shutil.rmtree(destino)
     montar_sujo(destino / "sujo")
     montar_limpo(destino / "limpo")
@@ -299,6 +319,17 @@ def main() -> None:
     gps = Image.open(destino / "sujo" / "img" / "fachada-gps.jpg").getexif().get_ifd(0x8825)
     assert gps, "P24 precisa de EXIF GPS em fachada-gps.jpg"
 
+    acima_dobra = sum(
+        (destino / "sujo" / "img" / n).stat().st_size for n in ("hero.jpg", "equipe.png", "rodape.jpg")
+    )
+    assert acima_dobra > 1536 * 1024, (
+        f"P32 precisa de hero.jpg + equipe.png + rodape.jpg > 1,5 MB, saiu {acima_dobra}"
+    )
+
+    for nome in ("forno.webm", "forno.mp4"):
+        v = destino / "limpo" / "video" / nome
+        assert v.exists() and v.stat().st_size > 0, f"limpo/video/{nome} precisa existir com > 0 bytes"
+
     favicon_limpo_tam = (destino / "limpo" / "favicon.ico").stat().st_size
     assert favicon_limpo_tam < 5 * 1024, f"favicon.ico do limpo precisa de < 5 KB, saiu {favicon_limpo_tam}"
 
@@ -308,7 +339,7 @@ def main() -> None:
     print(
         f"ok: {destino}  (hero sujo = {hero // 1024} KB, favicon sujo = {favicon_sujo // 1024} KB, "
         f"equipe-desk sujo = {equipe_desk // 1024} KB, rodape sujo = {rodape // 1024} KB, "
-        f"favicon limpo = {favicon_limpo_tam} B, GPS ok)"
+        f"soma P32 = {acima_dobra // 1024} KB, favicon limpo = {favicon_limpo_tam} B, GPS ok)"
     )
 
 

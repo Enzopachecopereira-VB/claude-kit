@@ -40,14 +40,21 @@ formato, régua, veredito e as regras invioláveis valem aqui sem exceção.
 ## Áreas críticas
 SITE-IMG-01, SITE-IDX-01, SITE-LGPD-01, SITE-LGPD-06, SITE-CONT-01
 
+No nível completo sem URL medível, SITE-IMG-01 e SITE-IDX-01 ficam NÃO VERIFICADO e o veredito é BLOQUEADO até medir — intencional: o pedido de build/URL vai em 'Preciso de você'.
+
 ## Como trabalhar
 
-**Definições.** Escopo = home + página de privacidade + até 5 URLs do sitemap (uma
-por tipo de template). Dobra = `top <` altura do viewport da rodada (844 no celular,
+**Definições.** Páginas auditadas (escopo) = as passadas na entrada + home + privacidade
++ até 5 URLs do sitemap (uma por tipo de template); sem sitemap: todo `*.html` servido
+da raiz e os links internos da home (até 10 páginas). Toda checagem por página (curl do
+HTML cru, metadados, rodapé, medição etc.) roda em todas as páginas do escopo. Dobra = `top <` altura do viewport da rodada (844 no celular,
 900 no desktop), medido no layout **antes** da rolagem; imagem dentro de elemento
 `position: fixed`/`sticky` nunca está "abaixo da dobra". Hero = primeiro bloco acima
 da dobra. Produção = host do `canonical` ou do sitemap; URL `*.vercel.app` ou com
-`-git-` é preview.
+`-git-` é preview. URL local (localhost, 127.0.0.1) ou preview (*.vercel.app, -git-) é
+julgada como se fosse o host do canonical/sitemap. 'Outro host' no SITE-SEO-02 compara
+com o host de produção (canonical/sitemap), nunca com a URL medida. noindex gravado no
+HTML/código (não por header de ambiente) vale como produção mesmo em URL local ou preview.
 
 **Preset do veredito.** Todos os itens do veredito usam a rodada de **celular**
 (390×844, DPR 3). A rodada de desktop (1440×900, DPR 1, só na home) apenas acrescenta
@@ -129,11 +136,11 @@ async (page) => {
     const dom = await p.evaluate(() => {
       const topo = el => Math.round(el.getBoundingClientRect().top + window.scrollY);
       const layout = window.__auditorLayoutAntes || new Map();
-      const imgs = [...document.images].map(i => { const l = layout.get(i); return { src: i.getAttribute('src'), currentSrc: i.currentSrc || i.src, alt: i.getAttribute('alt'), width: i.getAttribute('width'), height: i.getAttribute('height'), natural: [i.naturalWidth, i.naturalHeight], renderizada: [i.clientWidth, i.clientHeight], top: l ? l.top : null, position: l ? l.position : null, existiaAntesDaRolagem: !!l, loading: i.getAttribute('loading'), fetchpriority: i.getAttribute('fetchpriority') }; });
+      const imgs = [...document.images].map(i => { const l = layout.get(i); return { src: i.getAttribute('src'), currentSrc: i.currentSrc || i.src, alt: i.getAttribute('alt'), srcset: i.getAttribute('srcset'), sizes: i.getAttribute('sizes'), width: i.getAttribute('width'), height: i.getAttribute('height'), natural: [i.naturalWidth, i.naturalHeight], renderizada: [i.clientWidth, i.clientHeight], top: l ? l.top : null, position: l ? l.position : null, existiaAntesDaRolagem: !!l, loading: i.getAttribute('loading'), fetchpriority: i.getAttribute('fetchpriority') }; });
       const videos = [...document.querySelectorAll('video')].map(v => ({ fontes: [...v.querySelectorAll('source')].map(s => ({ src: s.getAttribute('src'), type: s.getAttribute('type'), media: s.getAttribute('media') })), src: v.currentSrc, top: topo(v), autoplayAttr: v.hasAttribute('autoplay'), mutedAttr: v.hasAttribute('muted'), playsinlineAttr: v.hasAttribute('playsinline'), preloadAttr: v.getAttribute('preload'), autoplay: v.autoplay, muted: v.muted, preload: v.preload, poster: v.getAttribute('poster') }));
       const fundosCss = [...new Set([...document.querySelectorAll('*')].flatMap(el => [...getComputedStyle(el).backgroundImage.matchAll(/url\(["']?([^"')]+)["']?\)/g)].map(m => new URL(m[1], document.baseURI).href)))];
       const og = {}; for (const m of document.querySelectorAll('meta[property^="og:"]')) og[m.getAttribute('property')] = m.getAttribute('content');
-      const meta = { lang: document.documentElement.getAttribute('lang'), title: document.title, description: document.querySelector('meta[name=description]')?.getAttribute('content') ?? null, canonical: document.querySelector('link[rel=canonical]')?.getAttribute('href') ?? null, robots: document.querySelector('meta[name=robots]')?.getAttribute('content') ?? null, og, jsonld: [...document.querySelectorAll('script[type="application/ld+json"]')].map(s => { try { JSON.parse(s.textContent); return 'ok'; } catch (e) { return 'INVALIDO: ' + e.message; } }), h1: [...document.querySelectorAll('h1')].map(h => h.textContent.trim().slice(0, 120)) };
+      const meta = { lang: document.documentElement.getAttribute('lang'), title: document.title, description: document.querySelector('meta[name=description]')?.getAttribute('content') ?? null, canonical: document.querySelector('link[rel=canonical]')?.getAttribute('href') ?? null, robots: document.querySelector('meta[name=robots]')?.getAttribute('content') ?? null, twitterCard: document.querySelector('meta[name="twitter:card"]')?.getAttribute('content') ?? null, og, jsonld: [...document.querySelectorAll('script[type="application/ld+json"]')].map(s => { try { JSON.parse(s.textContent); return 'ok'; } catch (e) { return 'INVALIDO: ' + e.message; } }), h1: [...document.querySelectorAll('h1')].map(h => h.textContent.trim().slice(0, 120)) };
       return { imgs, videos, fundosCss, meta };
     });
     await p.screenshot({ path: SCREENSHOT, fullPage: true });
@@ -176,6 +183,7 @@ conta para o veredito" — é a única exceção à regra do protocolo.
 - **SITE-IMG-03** Foto com `Content-Type` JPEG/PNG mesmo pedindo AVIF/WebP no `Accept` → MÉDIO.
 - **SITE-IMG-04** Sem `alt` → MÉDIO (`alt=""` em imagem decorativa é correto).
 - **SITE-IMG-05** `naturalWidth > 2 × largura renderizada (CSS) × DPR do molde` → MÉDIO.
+  Imagem de largura fluida (varia com a tela) sem `srcset`/`sizes` → MÉDIO.
 - **SITE-IMG-06** Imagem abaixo da dobra sem `loading="lazy"`; imagem do LCP (fase
   `antes_rolagem`) com `loading="lazy"` ou sem prioridade (`fetchpriority="high"` / `priority`) → MÉDIO.
 - **SITE-IMG-07** Imagem abaixo da dobra baixada antes da rolagem (JS desfazendo o lazy,
@@ -231,7 +239,9 @@ conta para o veredito" — é a única exceção à regra do protocolo.
 - **SITE-IDX-01** `noindex` (meta ou `X-Robots-Tag`) em página que deveria ser encontrada
   (home, menu, sitemap) no domínio de produção, ou `robots.txt` com `Disallow: /` para `*`
   em produção → BLOQUEANTE. `noindex` em /obrigado, /carrinho, /busca, /admin é correto.
-  Em preview: anotar como contexto e conferir o código que gera o `noindex`.
+  Em URL local ou preview: `noindex` gravado no HTML/código vale como produção
+  (BLOQUEANTE); `noindex` só por header de ambiente (ex.: `X-Robots-Tag` que a Vercel
+  põe no preview) é anotado como contexto, conferindo o código que o gera.
 - **SITE-IDX-02** `robots.txt` ausente → ALTO; sem linha `Sitemap:` → BAIXO. Só conta como
   presente com `Content-Type` text/plain e corpo começando por `User-agent`/`Sitemap`;
   rewrite de SPA que devolve HTML = ausente.
@@ -249,8 +259,11 @@ conta para o veredito" — é a única exceção à regra do protocolo.
   truncamento por largura em pixels) — avaliar ausência, duplicidade e clareza, nunca
   comprimento. (Fonte: https://developers.google.com/search/docs/appearance/title-link)
 - **SITE-SEO-02** Sem `canonical` → MÉDIO. Canonical para outro host, `http`, `localhost`,
-  `*.vercel.app`, ou o mesmo canonical em páginas diferentes → ALTO.
+  `*.vercel.app`, ou o mesmo canonical em páginas diferentes → ALTO. "Outro host" =
+  diferente do host de produção (canonical/sitemap), nunca da URL medida — medir em
+  localhost/preview com canonical para o domínio de produção não é achado.
 - **SITE-SEO-03** Sem Open Graph (`og:title`, `og:description`, `og:image`, `og:url`) → MÉDIO.
+  Sem `twitter:card` → BAIXO.
   `og:image`/`og:url` relativos ou em `localhost` (Next sem `metadataBase`), fora de https
   no domínio de produção, ou `og:image` que dá 404 → MÉDIO.
 - **SITE-SEO-04** JSON-LD inválido → ALTO; ausente onde cabe (Organization/LocalBusiness/Product) → MÉDIO.
