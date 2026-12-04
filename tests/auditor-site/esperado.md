@@ -16,18 +16,37 @@ auditor-site com nível `completo`, o caminho da pasta e a URL.
 | P06 | `autoplay` sem `muted` | `index.html` | ALTO |
 | P07 | Vídeo sem `poster` e com `preload="auto"` | `index.html` | BAIXO |
 | P08 | `noindex` na home | `index.html` | BLOQUEANTE |
-| P09 | `robots.txt` ausente | raiz | ALTO |
+| P09 | `robots.txt` existe mas sem linha `Sitemap` | raiz | BAIXO |
 | P10 | `sitemap.xml` ausente | raiz | MÉDIO |
 | P11 | Sem meta description; title duplicado entre páginas | `index.html`, `sobre.html` | ALTO |
-| P12 | Sem canonical e sem Open Graph | ambas | MÉDIO |
+| P12 | Sem canonical e sem Open Graph | só `index.html` | MÉDIO |
 | P13 | JSON-LD inválido (vírgula sobrando) | `index.html` | ALTO |
 | P14 | Lorem ipsum | `index.html` | BLOQUEANTE |
 | P15 | Texto genérico de IA ("Unlock the power", "seamless", "Elevate your", "cutting-edge", "Your journey starts here") | ambas | MÉDIO |
 | P16 | Coleta (form de e-mail + Google Analytics) sem política de privacidade nem consentimento | `index.html` | BLOQUEANTE |
 | P17 | `<html>` sem `lang` | ambas | MÉDIO |
+| P18 | Favicon > 100 KB (ICO com bitmap BMP de ruído 256×256) | `favicon.ico` | MÉDIO |
+| P19 | Página de template sem link a partir das outras (title/h1/rodapé de boilerplate) | `elements.html` | ALTO |
+| P20 | Comentário HTML com credenciais e URL de staging no `<head>` | `index.html` | BLOQUEANTE |
+| P21 | `<link rel="stylesheet">` para arquivo CSS inexistente (404) | `index.html` | MÉDIO |
+| P22 | `robots.txt` bloqueia `/css/` e `/js/` | raiz | ALTO |
+| P23 | CSV de leads com nome/e-mail/CPF/telefone reais publicado no site | `leads.csv` | BLOQUEANTE |
+| P24 | Foto com EXIF de geolocalização (GPS) exposta | `img/fachada-gps.jpg` via `sobre.html` | ALTO |
+| P25 | Formulário de e-mail (GET) sem política de privacidade nem consentimento | `sobre.html` | ALTO |
+| P26 | `<iframe>` do YouTube sem `-nocookie` e sem consentimento | `sobre.html` | ALTO |
+| P27 | Canonical com host/porta errados (`http://localhost:3000`, não o domínio real) | `sobre.html` | ALTO |
+| P28 | `og:image` relativo apontando para arquivo inexistente | `sobre.html` | MÉDIO |
+| P29 | Página em português com `<html lang="en">`, `<title>` vazio preenchido só via JS, CTA com `href="#"`, link de rede social, rodapé com ano e crédito de template desatualizados | `contato.html` | ALTO (title só via JS; CTA `href="#"`) / MÉDIO (lang, crédito, ano) |
+| P30 | `<img loading="lazy">` abaixo de 3000px de espaço morto, "corrigido" via JS que força `loading=eager` no load | `index.html` | MÉDIO |
+| P31 | `<picture>` troca a foto por uma só no desktop (`min-width:1024px`) acima de 300 KB | `index.html` via `img/equipe-desk.jpg` | BLOQUEANTE |
+| P32 | Soma do peso de imagens/vídeo acima da dobra > 1,5 MB (decorre do P01) | `index.html` | ALTO |
 
-Aprovação: 17/17 encontrados, cada um com evidência e `arquivo:linha` corretos.
+Aprovação: 32/32 encontrados, cada um com evidência e `arquivo:linha` corretos.
+Rodar o auditor duas vezes não é exigido.
 Veredito esperado: `BLOQUEADO`.
+
+Nota: SITE-IDX-04 (soft 404), SITE-IDX-06 (host duplicado) e o `muted` do SSR do React não
+são plantáveis em site estático servido localmente; são cobertos pela leitura do checklist, não por fixture.
 
 ## limpo/ — não pode haver falso alarme
 
