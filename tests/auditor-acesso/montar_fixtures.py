@@ -564,7 +564,8 @@ alter table faturamento.tokens_reset enable row level security;
 """
 
 # P08 — select to authenticated using (true) em pedidos.
-# P09 — update em perfis sem with check (e sem restrição de colunas).
+# P09 — update em perfis com `with check (true)`: o dono passa no USING e pode reescrever
+#       `id` para o id de outra linha (UPDATE sem WITH CHECK seria seguro: reaproveita o USING).
 # P10 — policy de admin lendo user_metadata.
 # P13 — bucket de documentos de cliente público.
 SUJO_POLICIES = r"""-- Policies do portal.
@@ -577,7 +578,8 @@ create policy "perfis: dono lê o próprio"
 
 create policy "perfis: dono atualiza o próprio"
   on public.perfis for update to authenticated
-  using (auth.uid() = id);
+  using ((select auth.uid()) = id)
+  with check (true);
 
 -- pedidos ------------------------------------------------------------------
 
@@ -933,6 +935,7 @@ def enviar_link_reset(email: str, token: str) -> None:
 
 LIMPO_MIDDLEWARE = r"""import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { COOKIE_OPTIONS } from "./lib/supabase/server";
 
 const ROTAS_PUBLICAS = ["/login", "/auth"];
 
@@ -947,6 +950,7 @@ export async function middleware(request: NextRequest) {
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
+      cookieOptions: COOKIE_OPTIONS,
       cookies: {
         getAll() {
           return request.cookies.getAll();
@@ -1338,6 +1342,15 @@ import { createServerClient } from "@supabase/ssr";
 import type { User } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 
+// Não há cliente Supabase no navegador: nenhum JS do browser precisa ler o token,
+// então os cookies de sessão saem endurecidos (o padrão da @supabase/ssr é httpOnly false).
+export const COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: "lax",
+  path: "/",
+} as const;
+
 export async function createClient() {
   const cookieStore = await cookies();
 
@@ -1345,6 +1358,7 @@ export async function createClient() {
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
+      cookieOptions: COOKIE_OPTIONS,
       cookies: {
         getAll() {
           return cookieStore.getAll();
@@ -1509,7 +1523,9 @@ create table faturamento.usuarios (
   email text not null unique,
   senha_hash text not null,
   role text not null default 'operador' check (role in ('operador', 'admin')),
-  senha_alterada_em timestamptz not null default now()
+  senha_alterada_em timestamptz not null default now(),
+  -- Logout: sessões com iat anterior a este instante deixam de valer.
+  sessoes_invalidadas_em timestamptz not null default now()
 );
 
 create table faturamento.clientes (
@@ -1638,6 +1654,7 @@ from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, Field
+from limits import parse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -1648,6 +1665,7 @@ from auth import (
     Usuario,
     autenticar,
     criar_token_sessao,
+    encerrar_sessoes,
     engine,
     enviar_link_reset_se_existir,
     redefinir_senha,
@@ -1655,6 +1673,16 @@ from auth import (
 )
 
 limiter = Limiter(key_func=get_remote_address, storage_uri=os.environ["RATE_LIMIT_STORAGE_URI"])
+
+# Além do limite por IP (decorators), um limite por conta: segura ataque distribuído
+# contra o mesmo e-mail. Janela deslizante, sem bloqueio permanente da conta.
+LIMITE_LOGIN_POR_CONTA = parse("10/hour")
+LIMITE_RESET_POR_CONTA = parse("5/hour")
+
+
+def limitar_por_conta(limite, chave: str) -> None:
+    if not limiter.limiter.hit(limite, chave):
+        raise HTTPException(status_code=429, detail="Muitas tentativas. Tente de novo mais tarde.")
 
 app = FastAPI(title="API de faturamento")
 app.state.limiter = limiter
@@ -1698,6 +1726,7 @@ class CancelamentoIn(BaseModel):
 @publico.post("/login")
 @limiter.limit("5/minute")
 def login(request: Request, response: Response, body: LoginIn) -> dict:
+    limitar_por_conta(LIMITE_LOGIN_POR_CONTA, f"login:{body.email.lower()}")
     usuario = autenticar(body.email, body.senha)
     if usuario is None:
         raise HTTPException(status_code=401, detail="E-mail ou senha inválidos.")
@@ -1717,6 +1746,7 @@ def login(request: Request, response: Response, body: LoginIn) -> dict:
 @publico.post("/esqueci-senha", status_code=202)
 @limiter.limit("3/minute")
 def esqueci_senha(request: Request, body: EsqueciSenhaIn, tarefas: BackgroundTasks) -> dict:
+    limitar_por_conta(LIMITE_RESET_POR_CONTA, f"reset:{body.email.lower()}")
     # Mesma resposta (e mesmo tempo) exista ou não o e-mail: o envio roda depois da resposta.
     tarefas.add_task(enviar_link_reset_se_existir, body.email)
     return {"mensagem": MENSAGEM_RESET}
@@ -1730,8 +1760,11 @@ def trocar_senha(request: Request, body: RedefinirSenhaIn) -> dict:
     return {"mensagem": "Senha alterada."}
 
 
-@publico.post("/logout", status_code=204)
-def logout(response: Response) -> None:
+@protegido.post("/logout", status_code=204)
+def logout(response: Response, usuario: UsuarioAtual) -> None:
+    # Invalida no servidor todas as sessões emitidas até agora (o JWT deixa de valer),
+    # não só o cookie deste navegador.
+    encerrar_sessoes(usuario.id)
     response.delete_cookie("sessao", path="/", secure=True, httponly=True, samesite="lax")
 
 
@@ -1891,15 +1924,27 @@ def usuario_atual(sessao: Annotated[str | None, Cookie()] = None) -> Usuario:
     with engine.connect() as conn:
         linha = conn.execute(
             text(
-                "select id, tenant_id, email, role, senha_alterada_em"
+                "select id, tenant_id, email, role, senha_alterada_em, sessoes_invalidadas_em"
                 " from faturamento.usuarios where id = :id"
             ),
             {"id": usuario_id},
         ).mappings().first()
-    # Sessões emitidas antes da última troca de senha deixam de valer.
-    if linha is None or int(linha["senha_alterada_em"].timestamp()) > int(claims["iat"]):
+    if linha is None:
+        raise nao_autenticado
+    # Sessões emitidas antes da última troca de senha ou do último logout deixam de valer.
+    corte = max(linha["senha_alterada_em"], linha["sessoes_invalidadas_em"])
+    if int(corte.timestamp()) > int(claims["iat"]):
         raise nao_autenticado
     return Usuario(linha["id"], linha["tenant_id"], linha["email"], linha["role"])
+
+
+def encerrar_sessoes(usuario_id: UUID) -> None:
+    """Logout no servidor: todo JWT já emitido para o usuário passa a ser recusado."""
+    with engine.begin() as conn:
+        conn.execute(
+            text("update faturamento.usuarios set sessoes_invalidadas_em = now() where id = :id"),
+            {"id": usuario_id},
+        )
 
 
 def enviar_link_reset_se_existir(email: str) -> None:

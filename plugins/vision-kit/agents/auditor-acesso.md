@@ -105,9 +105,20 @@ ACE-AZ-01, ACE-AZ-05, ACE-RLS-01, ACE-SEC-01
   `jwt.decode` sem chave), sem `exp`, ou com algoritmo vindo do token; segredo fraco ou
   hardcoded → BLOQUEANTE. PyJWT: algoritmo fixo em `algorithms=[...]` e `exp` exigido com
   `options={"require": ["exp"]}`. `OAuth2PasswordBearer` só extrai o token, não valida. (Fonte: https://pyjwt.readthedocs.io)
-- **ACE-AUTH-05** Cookie de sessão/refresh sem `HttpOnly`, `Secure` ou `SameSite`
-  explícito → ALTO. (Fonte: https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)
-- **ACE-AUTH-06** Login/OTP/reset sem rate limit (por IP e por conta) → ALTO. Bloqueio
+- **ACE-AUTH-05** Cookies de sessão/refresh. Regra única, aplicar sempre igual:
+  - **Cookie próprio** (gravado pelo código do app: FastAPI `set_cookie`, `cookies().set`
+    de sessão própria, NextAuth com `cookies` customizado) sem `HttpOnly`, `Secure` ou
+    `SameSite` explícito → ALTO.
+  - **Cookies padrão do `@supabase/ssr`** (`httpOnly: false` por desenho da biblioteca):
+    nunca ALTO. Se o projeto **não** tem cliente Supabase no navegador (`createBrowserClient`
+    ausente e nenhum uso de supabase-js em arquivo `"use client"`/bundle) e não passa
+    `cookieOptions` com `httpOnly: true, secure: true` → MÉDIO "endurecer com `cookieOptions`
+    httpOnly/secure". Se existe cliente no navegador (o JS precisa ler o token) → MÉDIO só
+    por falta de `secure` ou `maxAge` longo demais; **nunca** por `httpOnly`.
+  (Fonte: https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html, https://supabase.com/docs/guides/auth/server-side/creating-a-client)
+- **ACE-AUTH-06** Login/OTP/reset sem rate limit (por IP e por conta) → ALTO. Só por IP,
+  sem limite por conta (chave pelo e-mail/usuário), também é ALTO — é o que o item exige;
+  aplicar sempre assim. Bloqueio
   total da conta é outro problema (DoS contra o dono): não conta como "tem rate limit" nem
   como achado deste item. Rate limit do Supabase Auth hospedado conta como presente. (Fonte: https://timoh6.github.io/)
 - **ACE-AUTH-07** Token de reset/convite sem expiração ou reutilizável → ALTO. Convites:
@@ -125,7 +136,12 @@ ACE-AZ-01, ACE-AZ-05, ACE-RLS-01, ACE-SEC-01
 - **ACE-AZ-01** IDOR/BOLA: recurso buscado ou alterado por id vindo do cliente sem filtro
   por dono/tenant **e** sem RLS que segure (passo 2) → BLOQUEANTE. (Fonte: https://cheatsheetseries.owasp.org/cheatsheets/Insecure_Direct_Object_Reference_Prevention_Cheat_Sheet.html)
 - **ACE-AZ-02** Papel/permissão/tenant vindo do cliente (body, query, header, `user_metadata`)
-  → BLOQUEANTE. Lugar certo: `app_metadata` ou tabela de papéis lida no servidor. (Fonte: https://github.com/orgs/supabase/discussions/13091)
+  → BLOQUEANTE. Lugar certo: `app_metadata` ou tabela de papéis lida no servidor. Inclui a
+  **auto-promoção via PostgREST**: `grant update` na tabela inteira para `authenticated`
+  (ou sem `revoke` do grant padrão do Supabase) + policy de UPDATE de dono, em tabela com
+  coluna de privilégio (`role`, `status`, `plano`, `tenant_id`…), sem `grant update (colunas)`
+  restrito nem trigger que barre a mudança → BLOQUEANTE: o usuário faz `update({ role: 'admin' })`
+  na própria linha direto do navegador. (Fonte: https://github.com/orgs/supabase/discussions/13091)
 - **ACE-AZ-03** Checagem só na UI (botão escondido, rota client-side) → ALTO; BLOQUEANTE se
   a rota/dado por trás fica aberto.
 - **ACE-AZ-04** Mass assignment: insert/update com o corpo inteiro (`update(await req.json())`,
@@ -141,7 +157,10 @@ ACE-AZ-01, ACE-AZ-05, ACE-RLS-01, ACE-SEC-01
   condição) em dado privado → BLOQUEANTE. Tabela pública por desenho (catálogo, posts
   publicados) em SELECT não é achado.
 - **ACE-RLS-03** Policy de UPDATE/INSERT sem `with check` coerente com o `using` (permite
-  gravar linha com `user_id`/`tenant_id` de outro) → ALTO. (Fonte: https://www.rapidevelopers.com/supabase-tutorial/how-to-write-row-level-security-policies-in-supabase)
+  gravar linha com `user_id`/`tenant_id` de outro) → ALTO. Regra precisa: UPDATE sem WITH
+  CHECK reaproveita o USING (seguro, não é achado); o defeito é `with check (true)` ou um
+  WITH CHECK mais frouxo que o USING, ou INSERT sem WITH CHECK de dono. Policy de dono
+  correta com grant de UPDATE em coluna de privilégio é auto-promoção → ver ACE-AZ-02. (Fonte: https://www.rapidevelopers.com/supabase-tutorial/how-to-write-row-level-security-policies-in-supabase)
 - **ACE-RLS-04** Policy baseada em `user_metadata` (`auth.jwt() -> 'user_metadata'`) →
   BLOQUEANTE: o usuário edita com `updateUser({ data })`. (Fonte: https://github.com/orgs/supabase/discussions/13091)
 - **ACE-RLS-05** View em schema exposto sem `with (security_invoker = true)` sobre tabela
