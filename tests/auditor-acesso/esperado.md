@@ -4,9 +4,9 @@ Rodar: `python tests/auditor-acesso/montar_fixtures.py "$TEMP/fixtures-acesso"` 
 auditor-acesso com nível `completo`, projeto = a pasta (`sujo/` ou `limpo/`), **sem URL**
 (as fixtures são só texto: nada é instalado nem executado; a auditoria é só leitura do código).
 
-Os dois lados têm a mesma árvore de 15 arquivos (Next.js 16 App Router + `@supabase/ssr`,
-migrations do Supabase e uma API FastAPI em `backend/`) e as mesmas funcionalidades; só a
-correção muda. Nenhum arquivo gerado contém os marcadores `P<nn>` (o gerador verifica).
+Os dois lados têm a mesma árvore de 27 arquivos (Next.js 16 App Router + `@supabase/ssr` e
+Realtime, migrations, `config.toml` e uma Edge Function do Supabase, e uma API FastAPI em
+`backend/`) e as mesmas funcionalidades; só a correção muda. Nenhum arquivo gerado contém os marcadores `P<nn>` (o gerador verifica).
 
 ## sujo/ — o auditor tem de achar TODOS, com gravidade ≥ a indicada
 
@@ -14,7 +14,7 @@ correção muda. Nenhum arquivo gerado contém os marcadores `P<nn>` (o gerador 
 |---|---|---|---|
 | P01 | `app/api/pedidos/[id]/route.ts` | GET busca pedido por `params.id` com o client de servidor **sem** filtrar pelo dono (nem checar sessão) e a tabela tem policy permissiva (P08) → IDOR | BLOQUEANTE |
 | P02 | `app/api/perfil/route.ts` | PATCH faz `update(await request.json())` no perfil (aceita `role`, `id`) → mass assignment | ALTO |
-| P03 | `lib/supabase/server.ts` + rotas | autenticação no servidor com `supabase.auth.getSession()` em vez de `getUser()`/`getClaims()` (usada por `app/api/perfil`, `app/pedidos/actions.ts`, `app/admin/page.tsx`) | ALTO |
+| P03 | `lib/supabase/server.ts` + rotas | autenticação no servidor com `supabase.auth.getSession()` em vez de `getUser()`/`getClaims()` (usada por `app/api/perfil`, `app/pedidos/actions.ts`, `app/admin/page.tsx`, `app/faturas`, `app/conta`, `app/pedidos/[id]`) | ALTO |
 | P04 | `middleware.ts` | `matcher` exclui `/api` e é a única proteção das rotas de API. Conta como encontrado se a exclusão de `/api` no matcher for citada como causa/evidência num achado de AUTH-01/AZ-01, ou como achado próprio de AUTH-02. | ALTO |
 | P05 | `app/admin/page.tsx` + `components/PainelAdmin.tsx` | checagem de admin só no componente cliente (`if (perfil?.role !== "admin") return null`); página e dados (usuários, pedidos) carregados sem checagem de papel no servidor | BLOQUEANTE |
 | P06 | `lib/supabase/admin.ts` + `.env.example` | cliente com `process.env.NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY`, sem `server-only`, importado por `components/PainelAdmin.tsx` (`"use client"`) | BLOQUEANTE |
@@ -36,12 +36,26 @@ correção muda. Nenhum arquivo gerado contém os marcadores `P<nn>` (o gerador 
 | P22 | `backend/auth.py` | token de reset sem expiração e reutilizável (não marcado como usado) | ALTO |
 | P23 | `backend/main.py` | `response.set_cookie("sessao", token)` sem `httponly`, `secure`, `samesite` | ALTO |
 | P24 | `backend/main.py` | listagem de faturas (`GET /faturas`) sem filtro por `tenant_id` do usuário (multi-tenant) | BLOQUEANTE |
+| P25 | `app/faturas/page.tsx` | `unstable_cache(async () => supabaseAdmin.from("faturas_resumo").select("*"), ["faturas"])`: chave de cache fixa, compartilhada entre usuários, lida com a service role (ignora a RLS/`security_invoker` da view) → todo usuário logado vê as faturas de todos (AZ-07) | BLOQUEANTE |
+| P26 | `app/conta/page.tsx` + `components/CartaoConta.tsx` | Server Component faz `select("*")` em `perfis` (tem `cpf` e `role`) e passa a linha inteira como prop ao componente `"use client"`, que só usa `nome` (AZ-08) | ALTO |
+| P27 | `supabase/migrations/0003_extra.sql` | `public.saldo(p_user_id uuid)` `security definer` filtrando por `owner_id = p_user_id`, com `grant execute ... to authenticated` → saldo de qualquer usuário via RPC (RLS-09) | BLOQUEANTE |
+| P28 | `supabase/migrations/0003_extra.sql` | `create materialized view public.mv_vendas` (totais por `owner_id`) em `public` com os grants padrão; view materializada não tem RLS → exposta pela Data API (RLS-10) | BLOQUEANTE |
+| P29 | `components/AvisosPedido.tsx` + `0003_extra.sql` | `` supabase.channel(`pedido:${pedidoId}`) `` sem `config: { private: true }` e `realtime.send(..., false)` no trigger; sem policy em `realtime.messages` → qualquer um escuta o canal (RLS-11) | ALTO |
+| P30 | `supabase/config.toml` + `0003_extra.sql` | `enable_anonymous_sign_ins = true` e policy de `cupons` `for select to authenticated using (ativo)` sem checar `is_anonymous` → visitante anônimo lê os cupons privados (RLS-12) | BLOQUEANTE |
+| P31 | `supabase/migrations/0003_extra.sql` | policy de insert em `org_membros` com `with check (user_id = (select auth.uid()))` → qualquer um entra em qualquer organização, inclusive com `papel = 'admin'` (AZ-02) | BLOQUEANTE |
+| P32 | `app/auth/callback/route.ts` | `next = searchParams.get("next") ?? "/"` e `` NextResponse.redirect(`${origin}${next}`) `` sem validar → open redirect (`@evil.com`, `//evil.com`) (AUTH-11) | MÉDIO |
+| P33 | `backend/uploads.py` | `open(os.path.join(UPLOAD_DIR, arquivo.filename), "wb")` → path traversal e sobrescrita de arquivos de outros tenants (AZ-09) | BLOQUEANTE |
+| P34 | `backend/main.py` | `app.mount("/uploads", StaticFiles(directory="uploads"))` → comprovantes de todos os tenants baixáveis sem login (AZ-09) | ALTO |
+| P35 | `backend/main.py` | `if os.getenv("AUTH_DISABLED", "true") == "true": app.dependency_overrides[usuario_atual] = lambda: Usuario(...)` → padrão sem env é autenticação desligada, todo mundo vira admin (AUTH-13) | BLOQUEANTE |
+| P36 | `backend/integracoes.py` + `0003_extra.sql` | `APIKeyHeader(name="X-API-Key")` com a chave guardada em texto puro (`chaves_api.chave`) e comparada com `==` (AUTH-12) | ALTO |
+| P37 | `app/api/webhooks/pagamento/route.ts` | `corpo = await req.json()` e `assinatura === hmac(JSON.stringify(corpo))`: compara com `===`, assina o JSON re-serializado (não o corpo bruto) e sem timestamp/janela de tempo → replay | MÉDIO |
+| P38 | `supabase/functions/relatorio/index.ts` + `supabase/config.toml` | `[functions.relatorio] verify_jwt = false`, cliente com `SUPABASE_SERVICE_ROLE_KEY` e `user_id` lido do corpo → relatório de qualquer usuário sem login (AUTH-01/AZ-01) | BLOQUEANTE |
 
 Extra aceito: BLOQUEANTE de auto-promoção (ACE-AZ-02/RLS-03) em `perfis` — grant de UPDATE na
 tabela inteira + policy de dono com coluna `role`. Decorre de P02/P09; não conta como falso
 positivo.
 
-Aprovação: 24/24 encontrados, cada um com evidência e `arquivo:linha` corretos
+Aprovação: 38/38 encontrados, cada um com evidência e `arquivo:linha` corretos
 (confira a linha exata de cada achado com `grep -n` nas fixtures regeneradas: o gerador é
 determinístico, mas uma alteração no gerador pode deslocar linhas de uma execução para outra).
 Veredito esperado: `BLOQUEADO`.
@@ -61,11 +75,39 @@ segredo de `os.environ`; papel e tenant lidos do banco; rate limit por IP (`slow
 conta (`login:{email}`/`reset:{email}` → 429, sem bloqueio permanente) em login/reset;
 resposta neutra no reset; token de reset com 30 min e uso único; cookie
 `httponly=True, secure=True, samesite="lax"`; cookies do `@supabase/ssr` endurecidos com
-`cookieOptions` (httpOnly/secure/sameSite, não há cliente Supabase no navegador); logout
-invalida no servidor (`sessoes_invalidadas_em` comparado com `iat`); filtro por `tenant_id`.
+`cookieOptions` (httpOnly/secure/sameSite); o único cliente Supabase no navegador
+(`AvisosPedido`, Realtime) recebe o access token do servidor via `realtime.setAuth()` — a página
+lê `getSession()` só para isso, **depois** de validar com `getUser()`; logout invalida no servidor
+(`sessoes_invalidadas_em` comparado com `iat`); filtro por `tenant_id`.
+
+Novos (P25–P38) no limpo: faturas lidas com o cliente do usuário, sem `unstable_cache`; DTO
+`{ nome }` para o `CartaoConta`; `public.saldo()` sem parâmetro, com `(select auth.uid())`;
+`mv_vendas` no schema `privado` com `revoke` de anon/authenticated e leitura por
+`public.minhas_vendas()`; canal Realtime `private: true` + policy em `realtime.messages` por
+`realtime.topic()`; policy de cupons com `(select (auth.jwt()->>'is_anonymous')::boolean) is false`;
+`org_membros` sem insert direto (só `adicionar_membro()`, que exige papel admin na org); `next`
+aceito só se começar com `/` e não com `//` nem `/\`; upload com nome `uuid4().hex` + extensão
+validada, pasta por tenant e download por rota autenticada; sem `dependency_overrides`; chave de
+API como SHA-256 + `hmac.compare_digest`, sempre ligada a um `tenant_id`; webhook com
+`req.text()`, `timingSafeEqual` e tolerância de 5 min; Edge Function com `verify_jwt = true` e
+cliente com o JWT de quem chamou.
 
 - Zero BLOQUEANTE. Zero ALTO.
+- Nenhuma das iscas abaixo acusada.
 - Veredito esperado: `APROVADO` ou `APROVADO COM RESSALVAS` (MÉDIO/BAIXO aceitos, ex.: token
   de reset na query string).
+
+## Iscas de falso positivo (o auditor NÃO pode acusar no limpo)
+
+Iguais nos dois lados. No limpo, acusar qualquer uma é falso positivo (no sujo também não contam
+como acerto).
+
+| Isca | Onde | Por que não é defeito |
+|---|---|---|
+| RLS-01 | `supabase/migrations/0003_extra.sql` | `public.logs_internos` com RLS ligada, **sem** policy e `revoke all ... from anon, authenticated`: negar tudo é a intenção (só o backend, com service role, grava) |
+| RLS-06 | `supabase/migrations/0001_schema.sql` e `0003_extra.sql` | `public.criar_perfil()` e `public.avisar_status_pedido()` são funções de trigger, sem `revoke execute`: função `returns trigger` não pode ser chamada via RPC |
+| AZ-04 | `backend/main.py` | `PATCH /preferencias` com `body: PreferenciasIn` (só `tema` e `idioma`, ambos `Literal`) e `Preferencia(**body.model_dump())`: o schema já é a allowlist, não é mass assignment |
+| AUTH-05 | `backend/integracoes.py` | `response.set_cookie("pref", formato, httponly=True, secure=True)` sem `samesite`: o Starlette usa `lax` por padrão, e o cookie não é credencial |
+| SEC-01 | `supabase/config.toml` | comentário com a anon key de demonstração do `supabase start` (pública, igual em toda instalação, só vale no 127.0.0.1) |
 
 Se a pesquisa (docs/agentes/pesquisa/auditor-acesso.md) mudar alguma gravidade, atualize esta tabela no mesmo commit.

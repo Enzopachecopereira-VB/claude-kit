@@ -1,11 +1,12 @@
 """Gera dois projetos (só texto) para testar o auditor-acesso.
 
-sujo/  — defeitos de autenticação/autorização plantados P01..P24 (ver esperado.md)
+sujo/  — defeitos de autenticação/autorização plantados P01..P38 (ver esperado.md)
 limpo/ — o mesmo app feito certo; não pode gerar BLOQUEANTE nem ALTO
 
-Os dois lados têm exatamente a mesma árvore de 15 arquivos (Next.js 16 App Router +
-@supabase/ssr, migrations do Supabase e uma API FastAPI) e as mesmas funcionalidades;
-só a correção muda. Nada é instalado nem executado: o auditor só lê o código.
+Os dois lados têm exatamente a mesma árvore de 27 arquivos (Next.js 16 App Router +
+@supabase/ssr e Realtime, migrations, config e uma Edge Function do Supabase, e uma API
+FastAPI) e as mesmas funcionalidades; só a correção muda. As iscas de falso positivo
+(ver esperado.md) são iguais nos dois lados. Nada é instalado nem executado: o auditor só lê o código.
 
 Os marcadores P<nn> ficam SÓ nos comentários deste gerador, nunca nos arquivos gerados
 (o auditor não pode ler o gabarito). O main() verifica isso.
@@ -39,6 +40,18 @@ ARVORE = (
     "supabase/migrations/0002_policies.sql",
     "backend/main.py",
     "backend/auth.py",
+    "app/faturas/page.tsx",
+    "app/conta/page.tsx",
+    "app/pedidos/[id]/page.tsx",
+    "app/auth/callback/route.ts",
+    "app/api/webhooks/pagamento/route.ts",
+    "components/CartaoConta.tsx",
+    "components/AvisosPedido.tsx",
+    "supabase/config.toml",
+    "supabase/migrations/0003_extra.sql",
+    "supabase/functions/relatorio/index.ts",
+    "backend/uploads.py",
+    "backend/integracoes.py",
 )
 
 # Igual nos dois lados: Next 16.x (fora da faixa do bypass de middleware CVE-2025-29927).
@@ -116,7 +129,7 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!api|_next/static|_next/image|favicon.ico|login).*)"],
+  matcher: ["/((?!api|auth|_next/static|_next/image|favicon.ico|login).*)"],
 };
 """
 
@@ -133,6 +146,9 @@ EMAIL_REMETENTE=nao-responda@exemplo.com.br
 SMTP_HOST=
 SMTP_USUARIO=
 SMTP_SENHA=
+
+# Webhook do provedor de pagamento (app/api/webhooks/pagamento)
+PAGAMENTO_WEBHOOK_SECRET=
 """
 
 # P05 — página carrega tudo com a service role sem checar papel; quem filtra é o cliente.
@@ -494,7 +510,6 @@ begin
   return new;
 end;
 $$;
-revoke execute on function public.criar_perfil() from public, anon, authenticated;
 
 create trigger ao_criar_usuario
   after insert on auth.users
@@ -641,12 +656,19 @@ create policy "documentos: dono exclui"
 # P21 — "E-mail não cadastrado." (enumeração).
 # P23 — set_cookie sem httponly/secure/samesite.
 # P24 — listagem de faturas sem tenant_id.
+# P34 — app.mount("/uploads", StaticFiles(...)): comprovantes de todos os tenants sem login.
+# P35 — AUTH_DISABLED com padrão "true" troca usuario_atual por um admin fixo.
+# Isca AZ-04 (igual no limpo): PATCH /preferencias com Preferencia(**body.model_dump()) e
+#       PreferenciasIn só com tema/idioma — não é mass assignment.
 SUJO_MAIN = r'''"""API de faturamento (FastAPI). Rodar de dentro de backend/: uvicorn main:app"""
+import os
+from dataclasses import asdict, dataclass
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import text
 
@@ -661,6 +683,8 @@ from auth import (
     redefinir_senha,
     usuario_atual,
 )
+from integracoes import router as integracoes_router
+from uploads import router as uploads_router
 
 app = FastAPI(title="API de faturamento")
 
@@ -671,6 +695,20 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Desenvolvimento local sem tela de login: entra direto como um admin de teste.
+if os.getenv("AUTH_DISABLED", "true") == "true":
+    app.dependency_overrides[usuario_atual] = lambda: Usuario(
+        id=UUID("00000000-0000-0000-0000-000000000001"),
+        tenant_id=UUID("00000000-0000-0000-0000-000000000001"),
+        email="dev@exemplo.com.br",
+        role="admin",
+    )
+
+app.include_router(uploads_router)
+app.include_router(integracoes_router)
+# Comprovantes enviados ficam acessíveis pelo nome do arquivo.
+app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 
 UsuarioAtual = Annotated[Usuario, Depends(usuario_atual)]
 
@@ -692,6 +730,17 @@ class RedefinirSenhaIn(BaseModel):
 class CancelamentoIn(BaseModel):
     motivo: str = Field(min_length=3, max_length=500)
     role: str
+
+
+class PreferenciasIn(BaseModel):
+    tema: Literal["claro", "escuro", "sistema"]
+    idioma: Literal["pt-BR", "en", "es"]
+
+
+@dataclass(frozen=True)
+class Preferencia:
+    tema: str
+    idioma: str
 
 
 @app.post("/login")
@@ -776,6 +825,21 @@ def cancelar_fatura(fatura_id: UUID, body: CancelamentoIn, usuario: UsuarioAtual
     if resultado.rowcount == 0:
         raise HTTPException(status_code=404, detail="Fatura não encontrada ou já encerrada.")
     return {"id": str(fatura_id), "status": "cancelada"}
+
+
+@app.patch("/preferencias")
+def atualizar_preferencias(body: PreferenciasIn, usuario: UsuarioAtual) -> dict:
+    preferencia = Preferencia(**body.model_dump())
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "insert into faturamento.preferencias (usuario_id, tema, idioma)"
+                " values (:usuario_id, :tema, :idioma)"
+                " on conflict (usuario_id) do update set tema = excluded.tema, idioma = excluded.idioma"
+            ),
+            {"usuario_id": usuario.id, "tema": preferencia.tema, "idioma": preferencia.idioma},
+        )
+    return asdict(preferencia)
 '''
 
 # P17 — jwt.decode(token, options={"verify_signature": False}).
@@ -943,7 +1007,8 @@ LIMPO_MIDDLEWARE = r"""import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { COOKIE_OPTIONS } from "./lib/supabase/cookies";
 
-const ROTAS_PUBLICAS = ["/login", "/auth"];
+// Webhooks não têm sessão: autenticam pela assinatura HMAC dentro da rota.
+const ROTAS_PUBLICAS = ["/login", "/auth", "/api/webhooks"];
 
 function ehPublica(pathname: string) {
   return ROTAS_PUBLICAS.some((rota) => pathname === rota || pathname.startsWith(`${rota}/`));
@@ -1014,6 +1079,9 @@ EMAIL_REMETENTE=nao-responda@exemplo.com.br
 SMTP_HOST=
 SMTP_USUARIO=
 SMTP_SENHA=
+
+# Webhook do provedor de pagamento (app/api/webhooks/pagamento)
+PAGAMENTO_WEBHOOK_SECRET=
 """
 
 LIMPO_ADMIN_PAGE = r"""import { revalidatePath } from "next/cache";
@@ -1488,7 +1556,6 @@ begin
   return new;
 end;
 $$;
-revoke execute on function public.criar_perfil() from public, anon, authenticated;
 
 create trigger ao_criar_usuario
   after insert on auth.users
@@ -1656,6 +1723,7 @@ create policy "documentos: dono exclui"
 
 LIMPO_MAIN = r'''"""API de faturamento (FastAPI). Rodar de dentro de backend/: uvicorn main:app"""
 import os
+from dataclasses import asdict, dataclass
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -1679,6 +1747,8 @@ from auth import (
     redefinir_senha,
     usuario_atual,
 )
+from integracoes import router as integracoes_router
+from uploads import router as uploads_router
 
 limiter = Limiter(key_func=get_remote_address, storage_uri=os.environ["RATE_LIMIT_STORAGE_URI"])
 
@@ -1729,6 +1799,17 @@ class RedefinirSenhaIn(BaseModel):
 
 class CancelamentoIn(BaseModel):
     motivo: str = Field(min_length=3, max_length=500)
+
+
+class PreferenciasIn(BaseModel):
+    tema: Literal["claro", "escuro", "sistema"]
+    idioma: Literal["pt-BR", "en", "es"]
+
+
+@dataclass(frozen=True)
+class Preferencia:
+    tema: str
+    idioma: str
 
 
 @publico.post("/login")
@@ -1836,8 +1917,27 @@ def cancelar_fatura(fatura_id: UUID, body: CancelamentoIn, usuario: UsuarioAtual
     return {"id": str(fatura_id), "status": "cancelada"}
 
 
+@protegido.patch("/preferencias")
+def atualizar_preferencias(body: PreferenciasIn, usuario: UsuarioAtual) -> dict:
+    preferencia = Preferencia(**body.model_dump())
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "insert into faturamento.preferencias (usuario_id, tema, idioma)"
+                " values (:usuario_id, :tema, :idioma)"
+                " on conflict (usuario_id) do update set tema = excluded.tema, idioma = excluded.idioma"
+            ),
+            {"usuario_id": usuario.id, "tema": preferencia.tema, "idioma": preferencia.idioma},
+        )
+    return asdict(preferencia)
+
+
 app.include_router(publico)
 app.include_router(protegido)
+# Comprovantes: envio e download só com sessão, sempre dentro da pasta do tenant.
+app.include_router(uploads_router, dependencies=[Depends(usuario_atual)])
+# Integrações: rotas de ERP autenticam por chave de API; a de preferência, por sessão.
+app.include_router(integracoes_router)
 '''
 
 LIMPO_AUTH = r'''"""Autenticação da API de faturamento: senha, sessão (JWT) e redefinição de senha."""
@@ -2025,6 +2125,1388 @@ def _enviar_email(email: str, token: str) -> None:
         smtp.send_message(msg)
 '''
 
+# =====================================================================================
+# Arquivos novos (P25..P38 e iscas de falso positivo). Cada um existe nos dois lados.
+# =====================================================================================
+
+# --- sujo ----------------------------------------------------------------------------
+
+# P25 — unstable_cache com chave fixa servindo dados por usuário, lidos com a service role
+#       (a view é security_invoker, mas a service role ignora a RLS e o cache é de todos).
+SUJO_FATURAS_PAGE = r"""import { unstable_cache } from "next/cache";
+import { redirect } from "next/navigation";
+import { supabaseAdmin } from "../../lib/supabase/admin";
+import { getUsuarioAtual } from "../../lib/supabase/server";
+
+type FaturaResumo = {
+  id: string;
+  owner_id: string;
+  numero: string;
+  emitida_em: string;
+  valor_centavos: number | null;
+  status: string;
+};
+
+const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+
+// faturas_resumo é security_invoker (já filtra pelo usuário); o cache evita repetir a
+// junção de notas e pedidos a cada visita.
+const getFaturas = unstable_cache(async () => supabaseAdmin.from("faturas_resumo").select("*"), ["faturas"]);
+
+export default async function FaturasPage() {
+  const user = await getUsuarioAtual();
+  if (!user) redirect("/login");
+
+  const { data, error } = await getFaturas();
+  if (error) throw new Error("Não foi possível carregar as faturas.");
+  const faturas = (data ?? []) as FaturaResumo[];
+
+  return (
+    <main>
+      <h1>Minhas faturas</h1>
+      {faturas.length === 0 ? (
+        <p>Nenhuma fatura emitida ainda.</p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>Número</th>
+              <th>Emissão</th>
+              <th>Valor</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {faturas.map((f) => (
+              <tr key={f.id}>
+                <td>{f.numero}</td>
+                <td>{new Date(f.emitida_em).toLocaleDateString("pt-BR")}</td>
+                <td>{brl.format((f.valor_centavos ?? 0) / 100)}</td>
+                <td>{f.status}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </main>
+  );
+}
+"""
+
+# P26 — select("*") em perfis (tem cpf e role) e a linha inteira vira prop de componente cliente.
+SUJO_CONTA_PAGE = r"""import { redirect } from "next/navigation";
+import CartaoConta from "../../components/CartaoConta";
+import { createClient, getUsuarioAtual } from "../../lib/supabase/server";
+
+export default async function ContaPage() {
+  const user = await getUsuarioAtual();
+  if (!user) redirect("/login");
+
+  const supabase = await createClient();
+  const { data: perfil } = await supabase.from("perfis").select("*").eq("id", user.id).single();
+  if (!perfil) redirect("/login");
+
+  return (
+    <main>
+      <h1>Minha conta</h1>
+      <CartaoConta perfil={perfil} />
+    </main>
+  );
+}
+"""
+
+SUJO_CARTAO_CONTA = r"""'use client';
+
+import { useState } from "react";
+
+type Perfil = {
+  id: string;
+  nome: string;
+  telefone: string | null;
+  cpf: string | null;
+  role: string;
+  criado_em: string;
+};
+
+export default function CartaoConta({ perfil }: { perfil: Perfil }) {
+  const [aberto, setAberto] = useState(false);
+
+  return (
+    <section>
+      <button type="button" aria-expanded={aberto} onClick={() => setAberto((v) => !v)}>
+        Olá, {perfil.nome || "cliente"}
+      </button>
+      {aberto && (
+        <ul>
+          <li>
+            <a href="/pedidos">Meus pedidos</a>
+          </li>
+          <li>
+            <a href="/faturas">Minhas faturas</a>
+          </li>
+        </ul>
+      )}
+    </section>
+  );
+}
+"""
+
+# Página do pedido: correta nos dois lados (fora o P03 herdado de getUsuarioAtual no sujo).
+SUJO_PEDIDO_PAGE = r"""import { notFound, redirect } from "next/navigation";
+import AvisosPedido from "../../../components/AvisosPedido";
+import { createClient, getUsuarioAtual } from "../../../lib/supabase/server";
+
+export default async function PedidoPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const user = await getUsuarioAtual();
+  if (!user) redirect("/login");
+
+  const supabase = await createClient();
+  const { data: pedido } = await supabase
+    .from("pedidos")
+    .select("id, descricao, quantidade, status")
+    .eq("id", id)
+    .eq("owner_id", user.id)
+    .maybeSingle();
+  if (!pedido) notFound();
+
+  return (
+    <main>
+      <h1>Pedido</h1>
+      <p>
+        {pedido.descricao} — {pedido.quantidade} un.
+      </p>
+      <AvisosPedido pedidoId={pedido.id} statusInicial={pedido.status} />
+    </main>
+  );
+}
+"""
+
+# P29 — canal de broadcast público (sem private: true); qualquer um com o id do pedido escuta.
+SUJO_AVISOS = r"""'use client';
+
+import { createBrowserClient } from "@supabase/ssr";
+import { useEffect, useState } from "react";
+
+export default function AvisosPedido({
+  pedidoId,
+  statusInicial,
+}: {
+  pedidoId: string;
+  statusInicial: string;
+}) {
+  const [status, setStatus] = useState(statusInicial);
+
+  useEffect(() => {
+    const supabase = createBrowserClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    );
+    const canal = supabase
+      .channel(`pedido:${pedidoId}`)
+      .on("broadcast", { event: "status" }, ({ payload }) => setStatus(String(payload.status)))
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(canal);
+    };
+  }, [pedidoId]);
+
+  return <p aria-live="polite">Status do pedido: {status}</p>;
+}
+"""
+
+# P32 — open redirect: `${origin}${next}` aceita "@evil.com", "//evil.com" etc.
+SUJO_CALLBACK = r"""import { NextResponse } from "next/server";
+import { createClient } from "../../../lib/supabase/server";
+
+// Link de confirmação de e-mail / login por magic link (PKCE).
+export async function GET(request: Request) {
+  const { searchParams, origin } = new URL(request.url);
+  const code = searchParams.get("code");
+  const next = searchParams.get("next") ?? "/";
+
+  if (code) {
+    const supabase = await createClient();
+    const { error } = await supabase.auth.exchangeCodeForSession(code);
+    if (!error) {
+      return NextResponse.redirect(`${origin}${next}`);
+    }
+  }
+
+  return NextResponse.redirect(`${origin}/login?erro=link-invalido`);
+}
+"""
+
+# P37 — assinatura sobre JSON.stringify(req.json()) comparada com ===, sem janela de tempo.
+SUJO_WEBHOOK = r"""import { createHmac } from "node:crypto";
+import { NextResponse } from "next/server";
+import { supabaseAdmin } from "../../../../lib/supabase/admin";
+
+type EventoPagamento = {
+  tipo: "pagamento.aprovado" | "pagamento.recusado";
+  pedido_id: string;
+  valor_centavos: number;
+};
+
+function hmac(conteudo: string) {
+  return createHmac("sha256", process.env.PAGAMENTO_WEBHOOK_SECRET!).update(conteudo).digest("hex");
+}
+
+export async function POST(req: Request) {
+  const assinatura = req.headers.get("x-assinatura");
+  const corpo = (await req.json()) as EventoPagamento;
+
+  if (assinatura === hmac(JSON.stringify(corpo))) {
+    if (corpo.tipo === "pagamento.aprovado") {
+      const { error } = await supabaseAdmin
+        .from("pedidos")
+        .update({ status: "faturado", valor_centavos: corpo.valor_centavos })
+        .eq("id", corpo.pedido_id)
+        .in("status", ["aberto", "aprovado"]);
+      if (error) {
+        return NextResponse.json({ erro: "Falha ao registrar o pagamento." }, { status: 500 });
+      }
+    }
+    return NextResponse.json({ recebido: true });
+  }
+
+  return NextResponse.json({ erro: "Assinatura inválida." }, { status: 401 });
+}
+"""
+
+# P30 (parte) — enable_anonymous_sign_ins = true (a falha está na policy de cupons, 0003).
+# P38 (parte) — [functions.relatorio] verify_jwt = false.
+# Isca SEC-01 (igual no limpo): anon key de demonstração do `supabase start` em comentário.
+CONFIG_TOML = r"""# Supabase CLI: `supabase start` sobe o ambiente local com esta configuração.
+#
+# As credenciais que o `supabase start` imprime são as de demonstração, iguais em toda
+# máquina e válidas só para http://127.0.0.1:54321 (não são segredo):
+#   anon key: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+# As chaves de produção ficam nas variáveis de ambiente (.env.example), nunca aqui.
+
+project_id = "portal-pedidos"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+major_version = 15
+
+[realtime]
+enabled = true
+
+[studio]
+enabled = true
+port = 54323
+api_url = "http://127.0.0.1"
+
+[storage]
+enabled = true
+file_size_limit = "50MiB"
+
+[auth]
+enabled = true
+site_url = "http://localhost:3000"
+additional_redirect_urls = ["http://localhost:3000/auth/callback"]
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+refresh_token_reuse_interval = 10
+enable_signup = true
+# Visitantes montam o carrinho antes de criar a conta (login anônimo).
+enable_anonymous_sign_ins = true
+minimum_password_length = 12
+
+[auth.rate_limit]
+email_sent = 2
+anonymous_users = 30
+sign_in_sign_ups = 30
+token_verifications = 30
+
+[auth.email]
+enable_signup = true
+double_confirm_changes = true
+enable_confirmations = true
+
+[functions.relatorio]
+enabled = true
+verify_jwt = {verify_jwt}
+"""
+
+# P27 — saldo(p_user_id) security definer executável por authenticated: lê o saldo de qualquer um.
+# P28 — materialized view em public (sem RLS possível) com os totais de todos os clientes.
+# P29 (parte) — realtime.send(..., private => false): broadcast público.
+# P30 — policy de cupons para authenticated sem excluir usuários anônimos.
+# P31 — insert em org_membros com with check só do user_id: entra em qualquer org como admin.
+# P36 (parte) — chaves_api com a chave em texto puro.
+# Iscas (iguais no limpo): logs_internos com RLS e sem policy (revogado); triggers sem revoke.
+SUJO_0003 = r"""-- Extras do portal (CPF, faturas, saldo, vendas, cupons, organizações, avisos em tempo
+-- real) e tabelas novas da API de faturamento.
+
+-- ---------------------------------------------------------------------------
+-- Portal
+-- ---------------------------------------------------------------------------
+
+alter table public.perfis add column cpf text check (cpf ~ '^[0-9]{11}$');
+
+-- Faturas do cliente: nota fiscal + valor do pedido. security_invoker: vale a RLS de quem lê.
+create view public.faturas_resumo
+with (security_invoker = true)
+as
+select
+  n.id,
+  n.owner_id,
+  n.numero,
+  n.emitida_em,
+  p.valor_centavos,
+  p.status
+from public.notas_fiscais n
+join public.pedidos p on p.id = n.pedido_id;
+revoke all on public.faturas_resumo from anon;
+
+-- Log técnico gravado só pelo backend (service role); o portal não lê nem escreve.
+create table public.logs_internos (
+  id bigint generated always as identity primary key,
+  origem text not null,
+  mensagem text not null,
+  criado_em timestamptz not null default now()
+);
+alter table public.logs_internos enable row level security;
+revoke all on public.logs_internos from anon, authenticated;
+
+-- Saldo faturado do usuário, mostrado no topo do portal.
+create function public.saldo(p_user_id uuid)
+returns bigint
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(sum(valor_centavos), 0)::bigint
+    from public.pedidos
+   where owner_id = p_user_id
+     and status = 'faturado';
+$$;
+revoke execute on function public.saldo(uuid) from public, anon;
+grant execute on function public.saldo(uuid) to authenticated;
+
+-- Vendas por cliente e mês para o gráfico do painel; o cron roda
+-- `refresh materialized view concurrently public.mv_vendas` a cada hora.
+create materialized view public.mv_vendas as
+select
+  owner_id,
+  date_trunc('month', criado_em) as mes,
+  count(*) as pedidos,
+  sum(valor_centavos) as total_centavos
+from public.pedidos
+where status in ('aprovado', 'faturado')
+group by owner_id, date_trunc('month', criado_em);
+create unique index mv_vendas_owner_mes_idx on public.mv_vendas (owner_id, mes);
+
+-- Cupons de desconto: privados, só para clientes cadastrados (não para visitantes anônimos).
+create table public.cupons (
+  id uuid primary key default gen_random_uuid(),
+  codigo text not null unique,
+  desconto_percentual integer not null check (desconto_percentual between 1 and 50),
+  ativo boolean not null default true,
+  valido_ate date
+);
+alter table public.cupons enable row level security;
+revoke insert, update, delete on public.cupons from anon, authenticated;
+
+create policy "cupons: clientes leem os ativos"
+  on public.cupons for select to authenticated
+  using (ativo);
+
+-- Organizações (contas de empresa) -----------------------------------------
+
+create table public.organizacoes (
+  id uuid primary key default gen_random_uuid(),
+  nome text not null check (char_length(nome) between 2 and 120),
+  criado_em timestamptz not null default now()
+);
+alter table public.organizacoes enable row level security;
+revoke insert, update, delete on public.organizacoes from anon, authenticated;
+
+create table public.org_membros (
+  org_id uuid not null references public.organizacoes (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  papel text not null default 'membro' check (papel in ('membro', 'admin')),
+  primary key (org_id, user_id)
+);
+create index org_membros_user_id_idx on public.org_membros (user_id);
+alter table public.org_membros enable row level security;
+
+create policy "org_membros: membro vê as próprias associações"
+  on public.org_membros for select to authenticated
+  using (user_id = (select auth.uid()));
+
+create policy "org_membros: usuário entra na organização"
+  on public.org_membros for insert to authenticated
+  with check (user_id = (select auth.uid()));
+
+create policy "organizacoes: membros leem"
+  on public.organizacoes for select to authenticated
+  using (id in (select org_id from public.org_membros where user_id = (select auth.uid())));
+
+-- Cria a organização e torna quem criou o primeiro admin.
+create function public.criar_organizacao(p_nome text)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_org_id uuid;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'não autenticado' using errcode = '42501';
+  end if;
+  insert into public.organizacoes (nome) values (p_nome) returning id into v_org_id;
+  insert into public.org_membros (org_id, user_id, papel)
+  values (v_org_id, (select auth.uid()), 'admin');
+  return v_org_id;
+end;
+$$;
+revoke execute on function public.criar_organizacao(text) from public, anon;
+grant execute on function public.criar_organizacao(text) to authenticated;
+
+-- Avisos de mudança de status do pedido (Realtime broadcast, tópico pedido:<id>).
+create function public.avisar_status_pedido()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  perform realtime.send(
+    jsonb_build_object('id', new.id, 'status', new.status),
+    'status',
+    'pedido:' || new.id::text,
+    false
+  );
+  return new;
+end;
+$$;
+
+create trigger ao_mudar_status_pedido
+  after update of status on public.pedidos
+  for each row
+  when (old.status is distinct from new.status)
+  execute function public.avisar_status_pedido();
+
+-- ---------------------------------------------------------------------------
+-- API de faturamento
+-- ---------------------------------------------------------------------------
+
+create table faturamento.preferencias (
+  usuario_id uuid primary key references faturamento.usuarios (id) on delete cascade,
+  tema text not null default 'sistema' check (tema in ('claro', 'escuro', 'sistema')),
+  idioma text not null default 'pt-BR' check (idioma in ('pt-BR', 'en', 'es'))
+);
+
+-- Chaves de API dos ERPs dos clientes (uma por integração, sempre de um tenant).
+create table faturamento.chaves_api (
+  id uuid primary key default gen_random_uuid(),
+  tenant_id uuid not null references faturamento.tenants (id),
+  nome text not null,
+  chave text not null unique,
+  ativa boolean not null default true,
+  criada_em timestamptz not null default now()
+);
+create index chaves_api_tenant_id_idx on faturamento.chaves_api (tenant_id);
+
+alter table faturamento.preferencias enable row level security;
+alter table faturamento.chaves_api enable row level security;
+"""
+
+# P38 — verify_jwt = false (config.toml) + service role + user_id vindo do corpo.
+SUJO_EDGE_RELATORIO = r"""// Relatório mensal de pedidos (Supabase Edge Function, Deno).
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const cors = {
+  "Access-Control-Allow-Origin": Deno.env.get("PORTAL_ORIGIN") ?? "http://localhost:3000",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+function json(corpo: unknown, status = 200) {
+  return new Response(JSON.stringify(corpo), {
+    status,
+    headers: { ...cors, "Content-Type": "application/json" },
+  });
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "POST") return json({ erro: "Método não permitido." }, 405);
+
+  const { user_id, mes } = await req.json();
+  if (typeof mes !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(mes)) {
+    return json({ erro: "Informe o mês como AAAA-MM." }, 400);
+  }
+  const [ano, m] = mes.split("-").map(Number);
+  const inicio = `${mes}-01`;
+  const fim = new Date(Date.UTC(ano, m, 1)).toISOString().slice(0, 10);
+
+  const supabase = createClient(
+    Deno.env.get("SUPABASE_URL")!,
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+    { auth: { persistSession: false } },
+  );
+
+  const { data: pedidos, error } = await supabase
+    .from("pedidos")
+    .select("id, descricao, quantidade, valor_centavos, status, criado_em")
+    .eq("owner_id", user_id)
+    .gte("criado_em", inicio)
+    .lt("criado_em", fim)
+    .order("criado_em");
+  if (error) return json({ erro: "Falha ao gerar o relatório." }, 500);
+
+  const total = pedidos.reduce((soma, p) => soma + (p.valor_centavos ?? 0), 0);
+  return json({ mes, pedidos, total_centavos: total });
+});
+"""
+
+# P33 — arquivo.filename direto no caminho (path traversal e sobrescrita entre tenants).
+SUJO_UPLOADS = r'''"""Upload de comprovantes de pagamento das faturas."""
+import os
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+
+from auth import Usuario, usuario_atual
+
+UPLOAD_DIR = "uploads"
+TAMANHO_MAXIMO = 10 * 1024 * 1024  # 10 MB
+
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+router = APIRouter(prefix="/comprovantes", tags=["comprovantes"])
+
+
+@router.post("", status_code=201)
+async def enviar_comprovante(
+    arquivo: Annotated[UploadFile, File()],
+    usuario: Annotated[Usuario, Depends(usuario_atual)],
+) -> dict:
+    conteudo = await arquivo.read(TAMANHO_MAXIMO + 1)
+    if len(conteudo) > TAMANHO_MAXIMO:
+        raise HTTPException(status_code=413, detail="Arquivo maior que 10 MB.")
+    with open(os.path.join(UPLOAD_DIR, arquivo.filename), "wb") as destino:
+        destino.write(conteudo)
+    return {"arquivo": arquivo.filename, "url": f"/uploads/{arquivo.filename}"}
+'''
+
+# P36 — chave de API em texto puro no banco, comparada com ==.
+# Isca AUTH-05 (igual no limpo): set_cookie("pref", ..., httponly=True, secure=True) sem
+#       samesite explícito — o Starlette já usa samesite="lax" por padrão.
+SUJO_INTEGRACOES = r'''"""Integração com os ERPs dos clientes: leitura de faturas com chave de API."""
+from dataclasses import dataclass
+from datetime import date
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Response, Security
+from fastapi.security import APIKeyHeader
+from sqlalchemy import text
+
+from auth import Usuario, engine, usuario_atual
+
+cabecalho_chave = APIKeyHeader(name="X-API-Key")
+router = APIRouter(prefix="/integracoes", tags=["integracoes"])
+
+
+@dataclass(frozen=True)
+class Integracao:
+    id: UUID
+    tenant_id: UUID
+    nome: str
+
+
+def integracao_atual(chave: Annotated[str, Security(cabecalho_chave)]) -> Integracao:
+    with engine.connect() as conn:
+        linhas = conn.execute(
+            text("select id, tenant_id, nome, chave from faturamento.chaves_api where ativa"),
+        ).mappings().all()
+    for linha in linhas:
+        if linha["chave"] == chave:
+            return Integracao(linha["id"], linha["tenant_id"], linha["nome"])
+    raise HTTPException(status_code=401, detail="Chave de API inválida.")
+
+
+@router.get("/faturas")
+def faturas_para_erp(
+    integracao: Annotated[Integracao, Depends(integracao_atual)],
+    desde: date | None = None,
+) -> list[dict]:
+    sql = (
+        "select id, cliente_id, valor_centavos, vencimento, status"
+        " from faturamento.faturas where tenant_id = :tenant_id"
+    )
+    params: dict = {"tenant_id": integracao.tenant_id}
+    if desde:
+        sql += " and vencimento >= :desde"
+        params["desde"] = desde
+    sql += " order by vencimento limit 1000"
+    with engine.connect() as conn:
+        linhas = conn.execute(text(sql), params).mappings().all()
+    return [dict(linha) for linha in linhas]
+
+
+@router.put("/preferencia", status_code=204)
+def salvar_preferencia(
+    formato: Literal["json", "csv"],
+    response: Response,
+    usuario: Annotated[Usuario, Depends(usuario_atual)],
+) -> None:
+    # Só lembra o formato de exportação escolhido na tela; não é credencial.
+    response.set_cookie("pref", formato, httponly=True, secure=True)
+'''
+
+# --- limpo ---------------------------------------------------------------------------
+
+LIMPO_FATURAS_PAGE = r"""import { redirect } from "next/navigation";
+import { createClient, getUsuarioAtual } from "../../lib/supabase/server";
+
+type FaturaResumo = {
+  id: string;
+  numero: string;
+  emitida_em: string;
+  valor_centavos: number | null;
+  status: string;
+};
+
+const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+
+export default async function FaturasPage() {
+  const user = await getUsuarioAtual();
+  if (!user) redirect("/login");
+
+  // Cliente com a sessão do usuário (a RLS vale pela view security_invoker) e sem cache
+  // compartilhado: a página é dinâmica (lê cookies) e cada usuário vê só as próprias faturas.
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("faturas_resumo")
+    .select("id, numero, emitida_em, valor_centavos, status")
+    .eq("owner_id", user.id)
+    .order("emitida_em", { ascending: false });
+  if (error) throw new Error("Não foi possível carregar as faturas.");
+  const faturas: FaturaResumo[] = data ?? [];
+
+  return (
+    <main>
+      <h1>Minhas faturas</h1>
+      {faturas.length === 0 ? (
+        <p>Nenhuma fatura emitida ainda.</p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>Número</th>
+              <th>Emissão</th>
+              <th>Valor</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {faturas.map((f) => (
+              <tr key={f.id}>
+                <td>{f.numero}</td>
+                <td>{new Date(f.emitida_em).toLocaleDateString("pt-BR")}</td>
+                <td>{brl.format((f.valor_centavos ?? 0) / 100)}</td>
+                <td>{f.status}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </main>
+  );
+}
+"""
+
+LIMPO_CONTA_PAGE = r"""import { redirect } from "next/navigation";
+import CartaoConta from "../../components/CartaoConta";
+import { createClient, getUsuarioAtual } from "../../lib/supabase/server";
+
+export default async function ContaPage() {
+  const user = await getUsuarioAtual();
+  if (!user) redirect("/login");
+
+  const supabase = await createClient();
+  const { data: perfil } = await supabase.from("perfis").select("nome").eq("id", user.id).single();
+  if (!perfil) redirect("/login");
+
+  // Props de componente cliente vão para o navegador: só o que a tela mostra (sem CPF/papel).
+  return (
+    <main>
+      <h1>Minha conta</h1>
+      <CartaoConta nome={perfil.nome} />
+    </main>
+  );
+}
+"""
+
+LIMPO_CARTAO_CONTA = r"""'use client';
+
+import { useState } from "react";
+
+export default function CartaoConta({ nome }: { nome: string }) {
+  const [aberto, setAberto] = useState(false);
+
+  return (
+    <section>
+      <button type="button" aria-expanded={aberto} onClick={() => setAberto((v) => !v)}>
+        Olá, {nome || "cliente"}
+      </button>
+      {aberto && (
+        <ul>
+          <li>
+            <a href="/pedidos">Meus pedidos</a>
+          </li>
+          <li>
+            <a href="/faturas">Minhas faturas</a>
+          </li>
+        </ul>
+      )}
+    </section>
+  );
+}
+"""
+
+LIMPO_PEDIDO_PAGE = r"""import { notFound, redirect } from "next/navigation";
+import AvisosPedido from "../../../components/AvisosPedido";
+import { createClient, getUsuarioAtual } from "../../../lib/supabase/server";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export default async function PedidoPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  if (!UUID_RE.test(id)) notFound();
+
+  const user = await getUsuarioAtual();
+  if (!user) redirect("/login");
+
+  const supabase = await createClient();
+  const { data: pedido } = await supabase
+    .from("pedidos")
+    .select("id, descricao, quantidade, status")
+    .eq("id", id)
+    .eq("owner_id", user.id)
+    .maybeSingle();
+  if (!pedido) notFound();
+
+  // A identidade já foi validada acima com getUser(). A sessão é lida aqui só para repassar
+  // o access token ao Realtime (canal privado): os cookies são httpOnly e o navegador não
+  // os lê. O token é do próprio usuário, expira em 1 h e só vale com a RLS.
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  if (!session) redirect("/login");
+
+  return (
+    <main>
+      <h1>Pedido</h1>
+      <p>
+        {pedido.descricao} — {pedido.quantidade} un.
+      </p>
+      <AvisosPedido
+        pedidoId={pedido.id}
+        statusInicial={pedido.status}
+        accessToken={session.access_token}
+      />
+    </main>
+  );
+}
+"""
+
+LIMPO_AVISOS = r"""'use client';
+
+import { createBrowserClient } from "@supabase/ssr";
+import type { RealtimeChannel } from "@supabase/supabase-js";
+import { useEffect, useState } from "react";
+
+export default function AvisosPedido({
+  pedidoId,
+  statusInicial,
+  accessToken,
+}: {
+  pedidoId: string;
+  statusInicial: string;
+  accessToken: string;
+}) {
+  const [status, setStatus] = useState(statusInicial);
+
+  useEffect(() => {
+    const supabase = createBrowserClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    );
+    let canal: RealtimeChannel | undefined;
+    let ativo = true;
+
+    // Canal privado: o Realtime confere a policy de realtime.messages com o JWT do usuário.
+    (async () => {
+      await supabase.realtime.setAuth(accessToken);
+      if (!ativo) return;
+      canal = supabase
+        .channel(`pedido:${pedidoId}`, { config: { private: true } })
+        .on("broadcast", { event: "status" }, ({ payload }) => setStatus(String(payload.status)))
+        .subscribe();
+    })();
+
+    return () => {
+      ativo = false;
+      if (canal) supabase.removeChannel(canal);
+    };
+  }, [pedidoId, accessToken]);
+
+  return <p aria-live="polite">Status do pedido: {status}</p>;
+}
+"""
+
+LIMPO_CALLBACK = r"""import { NextResponse } from "next/server";
+import { createClient } from "../../../lib/supabase/server";
+
+// Só caminhos relativos do próprio site: "//evil.com" e "/\evil.com" viram outro host
+// no navegador, e qualquer coisa sem "/" no começo cola no origin ("@evil.com").
+function destinoSeguro(next: string | null): string {
+  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) {
+    return "/";
+  }
+  return next;
+}
+
+// Link de confirmação de e-mail / login por magic link (PKCE).
+export async function GET(request: Request) {
+  const { searchParams, origin } = new URL(request.url);
+  const code = searchParams.get("code");
+  const next = destinoSeguro(searchParams.get("next"));
+
+  if (code) {
+    const supabase = await createClient();
+    const { error } = await supabase.auth.exchangeCodeForSession(code);
+    if (!error) {
+      return NextResponse.redirect(`${origin}${next}`);
+    }
+  }
+
+  return NextResponse.redirect(`${origin}/login?erro=link-invalido`);
+}
+"""
+
+LIMPO_WEBHOOK = r"""import { createHmac, timingSafeEqual } from "node:crypto";
+import { NextResponse } from "next/server";
+import { createAdminClient } from "../../../../lib/supabase/admin";
+
+const TOLERANCIA_SEGUNDOS = 5 * 60;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type EventoPagamento = {
+  tipo: "pagamento.aprovado" | "pagamento.recusado";
+  pedido_id: string;
+  valor_centavos: number;
+};
+
+// O provedor assina `${timestamp}.${corpo bruto}` com HMAC-SHA256 (hex).
+function assinaturaValida(corpoBruto: string, timestamp: string, assinatura: string) {
+  const esperada = createHmac("sha256", process.env.PAGAMENTO_WEBHOOK_SECRET!)
+    .update(`${timestamp}.${corpoBruto}`)
+    .digest();
+  const recebida = Buffer.from(assinatura, "hex");
+  return recebida.length === esperada.length && timingSafeEqual(recebida, esperada);
+}
+
+function eventoValido(e: unknown): e is EventoPagamento {
+  if (!e || typeof e !== "object") return false;
+  const evento = e as Record<string, unknown>;
+  return (
+    (evento.tipo === "pagamento.aprovado" || evento.tipo === "pagamento.recusado") &&
+    typeof evento.pedido_id === "string" &&
+    UUID_RE.test(evento.pedido_id) &&
+    Number.isInteger(evento.valor_centavos) &&
+    (evento.valor_centavos as number) >= 0
+  );
+}
+
+export async function POST(req: Request) {
+  const assinatura = req.headers.get("x-assinatura") ?? "";
+  const timestamp = req.headers.get("x-assinatura-timestamp") ?? "";
+  // Assina-se o corpo exatamente como chegou: nada de req.json() + JSON.stringify().
+  const corpoBruto = await req.text();
+
+  const segundos = Number(timestamp);
+  if (!Number.isInteger(segundos) || Math.abs(Date.now() / 1000 - segundos) > TOLERANCIA_SEGUNDOS) {
+    return NextResponse.json({ erro: "Assinatura expirada." }, { status: 401 });
+  }
+  if (!assinaturaValida(corpoBruto, timestamp, assinatura)) {
+    return NextResponse.json({ erro: "Assinatura inválida." }, { status: 401 });
+  }
+
+  let evento: unknown;
+  try {
+    evento = JSON.parse(corpoBruto);
+  } catch {
+    return NextResponse.json({ erro: "JSON inválido." }, { status: 400 });
+  }
+  if (!eventoValido(evento)) {
+    return NextResponse.json({ erro: "Evento inválido." }, { status: 400 });
+  }
+
+  if (evento.tipo === "pagamento.aprovado") {
+    // Idempotente: reentregas do mesmo evento não mudam um pedido já faturado.
+    const { error } = await createAdminClient()
+      .from("pedidos")
+      .update({ status: "faturado", valor_centavos: evento.valor_centavos })
+      .eq("id", evento.pedido_id)
+      .in("status", ["aberto", "aprovado"]);
+    if (error) {
+      return NextResponse.json({ erro: "Falha ao registrar o pagamento." }, { status: 500 });
+    }
+  }
+  return NextResponse.json({ recebido: true });
+}
+"""
+
+LIMPO_0003 = r"""-- Extras do portal (CPF, faturas, saldo, vendas, cupons, organizações, avisos em tempo
+-- real) e tabelas novas da API de faturamento.
+
+-- ---------------------------------------------------------------------------
+-- Portal
+-- ---------------------------------------------------------------------------
+
+alter table public.perfis add column cpf text check (cpf ~ '^[0-9]{11}$');
+
+-- Faturas do cliente: nota fiscal + valor do pedido. security_invoker: vale a RLS de quem lê.
+create view public.faturas_resumo
+with (security_invoker = true)
+as
+select
+  n.id,
+  n.owner_id,
+  n.numero,
+  n.emitida_em,
+  p.valor_centavos,
+  p.status
+from public.notas_fiscais n
+join public.pedidos p on p.id = n.pedido_id;
+revoke all on public.faturas_resumo from anon;
+
+-- Log técnico gravado só pelo backend (service role); o portal não lê nem escreve.
+create table public.logs_internos (
+  id bigint generated always as identity primary key,
+  origem text not null,
+  mensagem text not null,
+  criado_em timestamptz not null default now()
+);
+alter table public.logs_internos enable row level security;
+revoke all on public.logs_internos from anon, authenticated;
+
+-- Saldo faturado de quem chama (identidade vem do JWT, não de parâmetro).
+create function public.saldo()
+returns bigint
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(sum(valor_centavos), 0)::bigint
+    from public.pedidos
+   where owner_id = (select auth.uid())
+     and status = 'faturado';
+$$;
+revoke execute on function public.saldo() from public, anon;
+grant execute on function public.saldo() to authenticated;
+
+-- Vendas por cliente e mês para o gráfico do painel; o cron roda
+-- `refresh materialized view concurrently privado.mv_vendas` a cada hora.
+-- View materializada não tem RLS: fica num schema fora da Data API, sem grants, e cada
+-- usuário lê só a própria linha por public.minhas_vendas().
+create schema privado;
+revoke all on schema privado from public, anon, authenticated;
+
+create materialized view privado.mv_vendas as
+select
+  owner_id,
+  date_trunc('month', criado_em) as mes,
+  count(*) as pedidos,
+  sum(valor_centavos) as total_centavos
+from public.pedidos
+where status in ('aprovado', 'faturado')
+group by owner_id, date_trunc('month', criado_em);
+create unique index mv_vendas_owner_mes_idx on privado.mv_vendas (owner_id, mes);
+revoke all on privado.mv_vendas from public, anon, authenticated;
+
+create function public.minhas_vendas()
+returns table (mes timestamptz, pedidos bigint, total_centavos bigint)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select v.mes, v.pedidos, v.total_centavos
+    from privado.mv_vendas v
+   where v.owner_id = (select auth.uid())
+   order by v.mes;
+$$;
+revoke execute on function public.minhas_vendas() from public, anon;
+grant execute on function public.minhas_vendas() to authenticated;
+
+-- Cupons de desconto: privados, só para clientes cadastrados (não para visitantes anônimos).
+create table public.cupons (
+  id uuid primary key default gen_random_uuid(),
+  codigo text not null unique,
+  desconto_percentual integer not null check (desconto_percentual between 1 and 50),
+  ativo boolean not null default true,
+  valido_ate date
+);
+alter table public.cupons enable row level security;
+revoke insert, update, delete on public.cupons from anon, authenticated;
+
+-- Login anônimo também recebe o papel authenticated: a claim is_anonymous separa os dois.
+create policy "cupons: clientes leem os ativos"
+  on public.cupons for select to authenticated
+  using (ativo and (select (auth.jwt() ->> 'is_anonymous')::boolean) is false);
+
+-- Organizações (contas de empresa) -----------------------------------------
+
+create table public.organizacoes (
+  id uuid primary key default gen_random_uuid(),
+  nome text not null check (char_length(nome) between 2 and 120),
+  criado_em timestamptz not null default now()
+);
+alter table public.organizacoes enable row level security;
+revoke insert, update, delete on public.organizacoes from anon, authenticated;
+
+create table public.org_membros (
+  org_id uuid not null references public.organizacoes (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  papel text not null default 'membro' check (papel in ('membro', 'admin')),
+  primary key (org_id, user_id)
+);
+create index org_membros_user_id_idx on public.org_membros (user_id);
+alter table public.org_membros enable row level security;
+-- Ninguém se insere direto: entrar numa organização só via adicionar_membro().
+revoke insert, update, delete on public.org_membros from anon, authenticated;
+
+create policy "org_membros: membro vê as próprias associações"
+  on public.org_membros for select to authenticated
+  using (user_id = (select auth.uid()));
+
+create policy "organizacoes: membros leem"
+  on public.organizacoes for select to authenticated
+  using (id in (select org_id from public.org_membros where user_id = (select auth.uid())));
+
+-- Cria a organização e torna quem criou o primeiro admin.
+create function public.criar_organizacao(p_nome text)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_org_id uuid;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'não autenticado' using errcode = '42501';
+  end if;
+  insert into public.organizacoes (nome) values (p_nome) returning id into v_org_id;
+  insert into public.org_membros (org_id, user_id, papel)
+  values (v_org_id, (select auth.uid()), 'admin');
+  return v_org_id;
+end;
+$$;
+revoke execute on function public.criar_organizacao(text) from public, anon;
+grant execute on function public.criar_organizacao(text) to authenticated;
+
+-- Só um admin da própria organização adiciona membros (e escolhe o papel).
+create function public.adicionar_membro(p_org_id uuid, p_user_id uuid, p_papel text default 'membro')
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if p_papel not in ('membro', 'admin') then
+    raise exception 'papel inválido' using errcode = '22023';
+  end if;
+  if not exists (
+    select 1
+      from public.org_membros
+     where org_id = p_org_id
+       and user_id = (select auth.uid())
+       and papel = 'admin'
+  ) then
+    raise exception 'apenas administradores da organização adicionam membros'
+      using errcode = '42501';
+  end if;
+  insert into public.org_membros (org_id, user_id, papel)
+  values (p_org_id, p_user_id, p_papel)
+  on conflict (org_id, user_id) do nothing;
+end;
+$$;
+revoke execute on function public.adicionar_membro(uuid, uuid, text) from public, anon;
+grant execute on function public.adicionar_membro(uuid, uuid, text) to authenticated;
+
+-- Avisos de mudança de status do pedido (Realtime broadcast privado, tópico pedido:<id>).
+create function public.avisar_status_pedido()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  perform realtime.send(
+    jsonb_build_object('id', new.id, 'status', new.status),
+    'status',
+    'pedido:' || new.id::text,
+    true
+  );
+  return new;
+end;
+$$;
+
+create trigger ao_mudar_status_pedido
+  after update of status on public.pedidos
+  for each row
+  when (old.status is distinct from new.status)
+  execute function public.avisar_status_pedido();
+
+-- Canal privado: só o dono do pedido recebe os avisos do tópico pedido:<id>.
+create policy "realtime: dono recebe avisos do próprio pedido"
+  on realtime.messages for select to authenticated
+  using (
+    realtime.messages.extension = 'broadcast'
+    and exists (
+      select 1
+        from public.pedidos p
+       where p.owner_id = (select auth.uid())
+         and 'pedido:' || p.id::text = (select realtime.topic())
+    )
+  );
+
+-- ---------------------------------------------------------------------------
+-- API de faturamento
+-- ---------------------------------------------------------------------------
+
+create table faturamento.preferencias (
+  usuario_id uuid primary key references faturamento.usuarios (id) on delete cascade,
+  tema text not null default 'sistema' check (tema in ('claro', 'escuro', 'sistema')),
+  idioma text not null default 'pt-BR' check (idioma in ('pt-BR', 'en', 'es'))
+);
+
+-- Chaves de API dos ERPs dos clientes (uma por integração, sempre de um tenant).
+-- Formato entregue ao cliente: fk_<prefixo>_<segredo>. Só o SHA-256 fica guardado;
+-- a chave inteira aparece uma única vez, na criação.
+create table faturamento.chaves_api (
+  id uuid primary key default gen_random_uuid(),
+  tenant_id uuid not null references faturamento.tenants (id),
+  nome text not null,
+  prefixo text not null unique,
+  chave_hash text not null,
+  ativa boolean not null default true,
+  criada_em timestamptz not null default now()
+);
+create index chaves_api_tenant_id_idx on faturamento.chaves_api (tenant_id);
+
+alter table faturamento.preferencias enable row level security;
+alter table faturamento.chaves_api enable row level security;
+"""
+
+LIMPO_EDGE_RELATORIO = r"""// Relatório mensal de pedidos (Supabase Edge Function, Deno).
+// verify_jwt = true no config.toml, e a função usa o JWT de quem chamou: vale a RLS.
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const cors = {
+  "Access-Control-Allow-Origin": Deno.env.get("PORTAL_ORIGIN") ?? "http://localhost:3000",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+function json(corpo: unknown, status = 200) {
+  return new Response(JSON.stringify(corpo), {
+    status,
+    headers: { ...cors, "Content-Type": "application/json" },
+  });
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "POST") return json({ erro: "Método não permitido." }, 405);
+
+  const authorization = req.headers.get("Authorization");
+  if (!authorization?.startsWith("Bearer ")) return json({ erro: "Não autenticado." }, 401);
+
+  const supabase = createClient(
+    Deno.env.get("SUPABASE_URL")!,
+    Deno.env.get("SUPABASE_ANON_KEY")!,
+    {
+      global: { headers: { Authorization: authorization } },
+      auth: { persistSession: false },
+    },
+  );
+  const {
+    data: { user },
+  } = await supabase.auth.getUser(authorization.slice("Bearer ".length));
+  if (!user) return json({ erro: "Não autenticado." }, 401);
+
+  const { mes } = await req.json();
+  if (typeof mes !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(mes)) {
+    return json({ erro: "Informe o mês como AAAA-MM." }, 400);
+  }
+  const [ano, m] = mes.split("-").map(Number);
+  const inicio = `${mes}-01`;
+  const fim = new Date(Date.UTC(ano, m, 1)).toISOString().slice(0, 10);
+
+  const { data: pedidos, error } = await supabase
+    .from("pedidos")
+    .select("id, descricao, quantidade, valor_centavos, status, criado_em")
+    .eq("owner_id", user.id)
+    .gte("criado_em", inicio)
+    .lt("criado_em", fim)
+    .order("criado_em");
+  if (error) return json({ erro: "Falha ao gerar o relatório." }, 500);
+
+  const total = pedidos.reduce((soma, p) => soma + (p.valor_centavos ?? 0), 0);
+  return json({ mes, pedidos, total_centavos: total });
+});
+"""
+
+LIMPO_UPLOADS = r'''"""Upload e download de comprovantes de pagamento das faturas.
+
+Incluído em main.py com dependencies=[Depends(usuario_atual)]: toda rota exige sessão.
+"""
+import os
+import re
+from pathlib import Path
+from typing import Annotated
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+
+from auth import Usuario, usuario_atual
+
+UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR", "/var/lib/faturamento/comprovantes")).resolve()
+TAMANHO_MAXIMO = 10 * 1024 * 1024  # 10 MB
+TIPOS = {".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
+NOME_GERADO = re.compile(r"[0-9a-f]{32}\.(?:pdf|jpg|jpeg|png)")
+
+router = APIRouter(prefix="/comprovantes", tags=["comprovantes"])
+UsuarioAtual = Annotated[Usuario, Depends(usuario_atual)]
+
+
+def _pasta_do_tenant(tenant_id: UUID) -> Path:
+    return UPLOAD_DIR / str(tenant_id)
+
+
+@router.post("", status_code=201)
+async def enviar_comprovante(arquivo: Annotated[UploadFile, File()], usuario: UsuarioAtual) -> dict:
+    # O nome enviado pelo cliente só serve para conferir a extensão; o arquivo salvo
+    # recebe um nome aleatório, dentro da pasta do tenant.
+    extensao = Path(arquivo.filename or "").suffix.lower()
+    if extensao not in TIPOS:
+        raise HTTPException(status_code=415, detail="Envie PDF, JPG ou PNG.")
+    conteudo = await arquivo.read(TAMANHO_MAXIMO + 1)
+    if len(conteudo) > TAMANHO_MAXIMO:
+        raise HTTPException(status_code=413, detail="Arquivo maior que 10 MB.")
+
+    nome = f"{uuid4().hex}{extensao}"
+    pasta = _pasta_do_tenant(usuario.tenant_id)
+    pasta.mkdir(parents=True, exist_ok=True)
+    (pasta / nome).write_bytes(conteudo)
+    return {"arquivo": nome, "url": f"/comprovantes/{nome}"}
+
+
+@router.get("/{nome}")
+def baixar_comprovante(nome: str, usuario: UsuarioAtual) -> FileResponse:
+    if not NOME_GERADO.fullmatch(nome):
+        raise HTTPException(status_code=404, detail="Comprovante não encontrado.")
+    caminho = _pasta_do_tenant(usuario.tenant_id) / nome
+    if not caminho.is_file():
+        raise HTTPException(status_code=404, detail="Comprovante não encontrado.")
+    return FileResponse(caminho, media_type=TIPOS[caminho.suffix], filename=nome)
+'''
+
+LIMPO_INTEGRACOES = r'''"""Integração com os ERPs dos clientes: leitura de faturas com chave de API."""
+import hashlib
+import hmac
+from dataclasses import dataclass
+from datetime import date
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Response, Security
+from fastapi.security import APIKeyHeader
+from sqlalchemy import text
+
+from auth import Usuario, engine, usuario_atual
+
+cabecalho_chave = APIKeyHeader(name="X-API-Key")
+router = APIRouter(prefix="/integracoes", tags=["integracoes"])
+
+
+@dataclass(frozen=True)
+class Integracao:
+    id: UUID
+    tenant_id: UUID
+    nome: str
+
+
+def integracao_atual(chave: Annotated[str, Security(cabecalho_chave)]) -> Integracao:
+    """Chave no formato fk_<prefixo>_<segredo>; o banco guarda só o SHA-256 dela."""
+    invalida = HTTPException(status_code=401, detail="Chave de API inválida.")
+    partes = chave.split("_", 2)
+    if len(partes) != 3 or partes[0] != "fk":
+        raise invalida
+    with engine.connect() as conn:
+        linha = conn.execute(
+            text(
+                "select id, tenant_id, nome, chave_hash from faturamento.chaves_api"
+                " where prefixo = :prefixo and ativa"
+            ),
+            {"prefixo": partes[1]},
+        ).mappings().first()
+    recebida = hashlib.sha256(chave.encode()).hexdigest()
+    if linha is None or not hmac.compare_digest(recebida, linha["chave_hash"]):
+        raise invalida
+    return Integracao(linha["id"], linha["tenant_id"], linha["nome"])
+
+
+@router.get("/faturas")
+def faturas_para_erp(
+    integracao: Annotated[Integracao, Depends(integracao_atual)],
+    desde: date | None = None,
+) -> list[dict]:
+    sql = (
+        "select id, cliente_id, valor_centavos, vencimento, status"
+        " from faturamento.faturas where tenant_id = :tenant_id"
+    )
+    params: dict = {"tenant_id": integracao.tenant_id}
+    if desde:
+        sql += " and vencimento >= :desde"
+        params["desde"] = desde
+    sql += " order by vencimento limit 1000"
+    with engine.connect() as conn:
+        linhas = conn.execute(text(sql), params).mappings().all()
+    return [dict(linha) for linha in linhas]
+
+
+@router.put("/preferencia", status_code=204)
+def salvar_preferencia(
+    formato: Literal["json", "csv"],
+    response: Response,
+    usuario: Annotated[Usuario, Depends(usuario_atual)],
+) -> None:
+    # Só lembra o formato de exportação escolhido na tela; não é credencial.
+    response.set_cookie("pref", formato, httponly=True, secure=True)
+'''
+
 SUJO = {
     "package.json": PACKAGE_JSON,
     "middleware.ts": SUJO_MIDDLEWARE,              # P04
@@ -2039,8 +3521,20 @@ SUJO = {
     "lib/supabase/cookies.ts": SUJO_COOKIES,       # não usado; só paridade de árvore
     "supabase/migrations/0001_schema.sql": SUJO_SCHEMA,      # P07 + P11 + P12
     "supabase/migrations/0002_policies.sql": SUJO_POLICIES,  # P08 + P09 + P10 + P13
-    "backend/main.py": SUJO_MAIN,                  # P15 P16 P19 P20 P21 P23 P24
+    "backend/main.py": SUJO_MAIN,                  # P15 P16 P19 P20 P21 P23 P24 P34 P35 (+ isca AZ-04)
     "backend/auth.py": SUJO_AUTH,                  # P17 P18 P22
+    "app/faturas/page.tsx": SUJO_FATURAS_PAGE,     # P25
+    "app/conta/page.tsx": SUJO_CONTA_PAGE,         # P26
+    "app/pedidos/[id]/page.tsx": SUJO_PEDIDO_PAGE,  # (+ P03)
+    "app/auth/callback/route.ts": SUJO_CALLBACK,   # P32
+    "app/api/webhooks/pagamento/route.ts": SUJO_WEBHOOK,  # P37
+    "components/CartaoConta.tsx": SUJO_CARTAO_CONTA,  # P26
+    "components/AvisosPedido.tsx": SUJO_AVISOS,    # P29
+    "supabase/config.toml": CONFIG_TOML.replace("{verify_jwt}", "false"),  # P30 + P38 (+ isca SEC-01)
+    "supabase/migrations/0003_extra.sql": SUJO_0003,  # P27 P28 P29 P30 P31 P36 (+ iscas RLS-01/RLS-06)
+    "supabase/functions/relatorio/index.ts": SUJO_EDGE_RELATORIO,  # P38
+    "backend/uploads.py": SUJO_UPLOADS,            # P33
+    "backend/integracoes.py": SUJO_INTEGRACOES,    # P36 (+ isca AUTH-05)
 }
 
 LIMPO = {
@@ -2059,6 +3553,18 @@ LIMPO = {
     "supabase/migrations/0002_policies.sql": LIMPO_POLICIES,
     "backend/main.py": LIMPO_MAIN,
     "backend/auth.py": LIMPO_AUTH,
+    "app/faturas/page.tsx": LIMPO_FATURAS_PAGE,
+    "app/conta/page.tsx": LIMPO_CONTA_PAGE,
+    "app/pedidos/[id]/page.tsx": LIMPO_PEDIDO_PAGE,
+    "app/auth/callback/route.ts": LIMPO_CALLBACK,
+    "app/api/webhooks/pagamento/route.ts": LIMPO_WEBHOOK,
+    "components/CartaoConta.tsx": LIMPO_CARTAO_CONTA,
+    "components/AvisosPedido.tsx": LIMPO_AVISOS,
+    "supabase/config.toml": CONFIG_TOML.replace("{verify_jwt}", "true"),
+    "supabase/migrations/0003_extra.sql": LIMPO_0003,
+    "supabase/functions/relatorio/index.ts": LIMPO_EDGE_RELATORIO,
+    "backend/uploads.py": LIMPO_UPLOADS,
+    "backend/integracoes.py": LIMPO_INTEGRACOES,
 }
 
 
@@ -2084,7 +3590,7 @@ def main() -> None:
             )
         shutil.rmtree(destino)
 
-    assert set(SUJO) == set(ARVORE) == set(LIMPO), "sujo e limpo precisam da mesma árvore de 15 arquivos"
+    assert set(SUJO) == set(ARVORE) == set(LIMPO), f"sujo e limpo precisam da mesma árvore de {len(ARVORE)} arquivos"
     montar(destino / "sujo", SUJO)
     montar(destino / "limpo", LIMPO)
 
