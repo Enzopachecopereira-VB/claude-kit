@@ -42,10 +42,10 @@ npx skills add JuliusBrussee/caveman
 # Vercel — performance, deploy, design e writing guidelines
 npx skills add vercel/agent-skills
 
-# Matt Pocock — 9 skills de engenharia (grilling, tdd, code-review...)
+# Matt Pocock — 11 skills de engenharia (grilling, tdd, code-review, handoff...)
 npx skills add mattpocock/skills -g -a claude-code -y \
   -s grill-me -s grilling -s grill-with-docs -s tdd -s diagnosing-bugs \
-  -s code-review -s domain-modeling -s codebase-design -s setup-matt-pocock-skills
+  -s code-review -s domain-modeling -s codebase-design -s setup-matt-pocock-skills \n  -s handoff -s improve-codebase-architecture
 
 # Emil Kowalski — 19 skills de design/animação web (fora: write-swift e animate-expo)
 npx skills add emilkowalski/skills -g -a claude-code -y -s animate animation-performance \n  animation-vocabulary apple-design ask-emil ask-sonner break-ui choreograph emil-design-eng \n  find-animation-opportunities fix-layout-shift gestures improve-animations learn-taste \n  mobile-native pick-ui-library prototype remove-animations review-animations
@@ -308,3 +308,28 @@ não ao computador. Aparecem sozinhos ao logar na máquina nova — não faça n
 (`Box` pede reautenticação pela UI; os outros já vêm conectados.)
 
 Verificado em 07/08/2026 com `claude mcp list`.
+
+---
+
+## Adicionadas em 04/12/2026 — Matt Pocock completo + atualização
+
+| Skill | Origem | Observação |
+|---|---|---|
+| `handoff` | `mattpocock/skills` | slash command (`/handoff`): compacta a conversa num doc em `%TEMP%` para outra sessão continuar |
+| `improve-codebase-architecture` | `mattpocock/skills` | slash command: varre o código atrás de módulos rasos, gera relatório HTML em `%TEMP%` e entra no `grilling` |
+
+As duas têm `disable-model-invocation: true`. O Snyk marca a
+`improve-codebase-architecture` como risco MÉDIO (W012); o motivo é só o relatório
+HTML carregar Tailwind e Mermaid de CDN — nada controla o agente.
+
+**As 9 antigas do Matt Pocock foram atualizadas** para o commit `e4d08bb`
+(04/12/2026). Mudança que importa: o glossário de domínio deixou de ser
+`CONTEXT.md` e virou `GLOSSARY.md` (`domain-modeling/CONTEXT-FORMAT.md` →
+`GLOSSARY-FORMAT.md`). Atualizei a família inteira junto porque as skills se
+referenciam; misturar versões deixaria umas procurando `CONTEXT.md` e outras
+`GLOSSARY.md`. Projetos antigos com `CONTEXT.md`: o `setup-matt-pocock-skills`
+oferece o `git mv`.
+
+`vercel-react-best-practices` (pedida a partir de
+vercel.com/blog/introducing-react-best-practices) já estava no espelho e idêntica
+ao `vercel-labs/agent-skills` atual — a diferença era só CRLF.
