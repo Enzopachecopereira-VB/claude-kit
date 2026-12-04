@@ -2431,6 +2431,7 @@ token_verifications = 30
 [auth.email]
 enable_signup = true
 double_confirm_changes = true
+secure_password_change = true
 enable_confirmations = true
 
 [functions.relatorio]
