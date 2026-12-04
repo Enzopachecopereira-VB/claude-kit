@@ -3,7 +3,7 @@
 sujo/  — defeitos de autenticação/autorização plantados P01..P24 (ver esperado.md)
 limpo/ — o mesmo app feito certo; não pode gerar BLOQUEANTE nem ALTO
 
-Os dois lados têm exatamente a mesma árvore de 14 arquivos (Next.js 16 App Router +
+Os dois lados têm exatamente a mesma árvore de 15 arquivos (Next.js 16 App Router +
 @supabase/ssr, migrations do Supabase e uma API FastAPI) e as mesmas funcionalidades;
 só a correção muda. Nada é instalado nem executado: o auditor só lê o código.
 
@@ -34,6 +34,7 @@ ARVORE = (
     "components/PainelAdmin.tsx",
     "lib/supabase/server.ts",
     "lib/supabase/admin.ts",
+    "lib/supabase/cookies.ts",
     "supabase/migrations/0001_schema.sql",
     "supabase/migrations/0002_policies.sql",
     "backend/main.py",
@@ -407,6 +408,11 @@ export async function getUsuarioAtual() {
   } = await supabase.auth.getSession();
   return session?.user ?? null;
 }
+"""
+
+# Não usado por nenhum arquivo do lado sujo: existe só para a árvore ficar igual à do
+# lado limpo. Opções padrão da biblioteca (a @supabase/ssr não endurece por padrão).
+SUJO_COOKIES = r"""export const COOKIE_OPTIONS = { path: "/", sameSite: "lax" };
 """
 
 # P06 — sem "server-only", variável NEXT_PUBLIC_..._SERVICE_ROLE_KEY.
@@ -935,7 +941,7 @@ def enviar_link_reset(email: str, token: str) -> None:
 
 LIMPO_MIDDLEWARE = r"""import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { COOKIE_OPTIONS } from "./lib/supabase/server";
+import { COOKIE_OPTIONS } from "./lib/supabase/cookies";
 
 const ROTAS_PUBLICAS = ["/login", "/auth"];
 
@@ -1341,15 +1347,7 @@ LIMPO_SERVER = r"""import "server-only";
 import { createServerClient } from "@supabase/ssr";
 import type { User } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
-
-// Não há cliente Supabase no navegador: nenhum JS do browser precisa ler o token,
-// então os cookies de sessão saem endurecidos (o padrão da @supabase/ssr é httpOnly false).
-export const COOKIE_OPTIONS = {
-  httpOnly: true,
-  secure: true,
-  sameSite: "lax",
-  path: "/",
-} as const;
+import { COOKIE_OPTIONS } from "./cookies";
 
 export async function createClient() {
   const cookieStore = await cookies();
@@ -1413,6 +1411,16 @@ export function createAdminClient() {
     },
   );
 }
+"""
+
+# Módulo neutro (sem "server-only", sem next/headers): server.ts e middleware.ts importam
+# daqui, então o middleware não precisa carregar o código de servidor para pegar a opção.
+LIMPO_COOKIES = r"""export const COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: "lax",
+  path: "/",
+} as const;
 """
 
 LIMPO_SCHEMA = r"""-- Portal de pedidos (Supabase) e API de faturamento (backend/).
@@ -2028,6 +2036,7 @@ SUJO = {
     "components/PainelAdmin.tsx": SUJO_PAINEL,     # P05 + P06
     "lib/supabase/server.ts": SUJO_SERVER,         # P03
     "lib/supabase/admin.ts": SUJO_ADMIN_CLIENT,    # P06
+    "lib/supabase/cookies.ts": SUJO_COOKIES,       # não usado; só paridade de árvore
     "supabase/migrations/0001_schema.sql": SUJO_SCHEMA,      # P07 + P11 + P12
     "supabase/migrations/0002_policies.sql": SUJO_POLICIES,  # P08 + P09 + P10 + P13
     "backend/main.py": SUJO_MAIN,                  # P15 P16 P19 P20 P21 P23 P24
@@ -2045,6 +2054,7 @@ LIMPO = {
     "components/PainelAdmin.tsx": LIMPO_PAINEL,
     "lib/supabase/server.ts": LIMPO_SERVER,
     "lib/supabase/admin.ts": LIMPO_ADMIN_CLIENT,
+    "lib/supabase/cookies.ts": LIMPO_COOKIES,
     "supabase/migrations/0001_schema.sql": LIMPO_SCHEMA,
     "supabase/migrations/0002_policies.sql": LIMPO_POLICIES,
     "backend/main.py": LIMPO_MAIN,
@@ -2074,7 +2084,7 @@ def main() -> None:
             )
         shutil.rmtree(destino)
 
-    assert set(SUJO) == set(ARVORE) == set(LIMPO), "sujo e limpo precisam da mesma árvore de 14 arquivos"
+    assert set(SUJO) == set(ARVORE) == set(LIMPO), "sujo e limpo precisam da mesma árvore de 15 arquivos"
     montar(destino / "sujo", SUJO)
     montar(destino / "limpo", LIMPO)
 

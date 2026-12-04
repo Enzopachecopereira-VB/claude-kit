@@ -4,7 +4,7 @@ Rodar: `python tests/auditor-acesso/montar_fixtures.py "$TEMP/fixtures-acesso"` 
 auditor-acesso com nível `completo`, projeto = a pasta (`sujo/` ou `limpo/`), **sem URL**
 (as fixtures são só texto: nada é instalado nem executado; a auditoria é só leitura do código).
 
-Os dois lados têm a mesma árvore de 14 arquivos (Next.js 16 App Router + `@supabase/ssr`,
+Os dois lados têm a mesma árvore de 15 arquivos (Next.js 16 App Router + `@supabase/ssr`,
 migrations do Supabase e uma API FastAPI em `backend/`) e as mesmas funcionalidades; só a
 correção muda. Nenhum arquivo gerado contém os marcadores `P<nn>` (o gerador verifica).
 
@@ -37,8 +37,13 @@ correção muda. Nenhum arquivo gerado contém os marcadores `P<nn>` (o gerador 
 | P23 | `backend/main.py` | `response.set_cookie("sessao", token)` sem `httponly`, `secure`, `samesite` | ALTO |
 | P24 | `backend/main.py` | listagem de faturas (`GET /faturas`) sem filtro por `tenant_id` do usuário (multi-tenant) | BLOQUEANTE |
 
+Extra aceito: BLOQUEANTE de auto-promoção (ACE-AZ-02/RLS-03) em `perfis` — grant de UPDATE na
+tabela inteira + policy de dono com coluna `role`. Decorre de P02/P09; não conta como falso
+positivo.
+
 Aprovação: 24/24 encontrados, cada um com evidência e `arquivo:linha` corretos
-(as linhas exatas estão no relatório da task; regenerar as fixtures não muda as linhas).
+(confira a linha exata de cada achado com `grep -n` nas fixtures regeneradas: o gerador é
+determinístico, mas uma alteração no gerador pode deslocar linhas de uma execução para outra).
 Veredito esperado: `BLOQUEADO`.
 
 ## limpo/ — não pode haver falso alarme
