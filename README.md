@@ -141,6 +141,17 @@ relevante — é o que o Claude Code usa para detectar atualização.
 
 Nas consumidoras, dentro do Claude Code: `/plugin update vision-kit@enzo-claude-kit`
 
+## Auditores
+
+Agentes `auditor-*` que auditam um projeto e só reportam (nunca editam).
+Regras comuns na skill `protocolo-auditoria`; desenho em
+`docs/superpowers/specs/2026-12-04-agentes-auditores-design.md`.
+
+- `/mapear-agentes` — gera `docs/agentes.md` no projeto (quais auditores se aplicam e o que cada um vigia).
+- `auditor-site` — peso de imagem (≤ 300 KB) e vídeo, conteúdo real, SEO, GEO, robots.txt, LGPD.
+
+Teste de cada auditor: `tests/<auditor>/` (fixtures com defeitos plantados + gabarito).
+
 ## Fora do kit, de propósito
 
 Depois dos 3 passos acima, **só sobra isto** para fazer à mão:
