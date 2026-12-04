@@ -141,10 +141,9 @@ ACE-AZ-01, ACE-AZ-05, ACE-AZ-07, ACE-RLS-01, ACE-RLS-09, ACE-RLS-10, ACE-SEC-01
   não público sem verificar sessão **no servidor** → BLOQUEANTE se lê/altera dado de
   usuário, ALTO caso contrário. Server Action é alcançável por POST direto: a checagem da
   página não cobre a ação. Não é achado: rota pública por desenho (login, signup, reset,
-  callback OAuth, health). Webhook: só é público legítimo se verifica a assinatura sobre o
-  **corpo bruto** (`req.text()`/`await request.body()`), em tempo constante e com janela de
-  timestamp; verifica mas falta um desses → MÉDIO; não verifica, ou `if (!sig) return ok()`
-  → BLOQUEANTE. (Fonte: https://nextjs.org/docs/app/guides/data-security)
+  callback OAuth, health). Webhook: webhook sem verificação nenhuma é ACE-AUTH-01
+  (autenticação). A qualidade da verificação (corpo bruto, tempo constante, janela de
+  timestamp) → ver auditor-apis (API-IDEM-00); não gradue aqui. (Fonte: https://nextjs.org/docs/app/guides/data-security)
 - **ACE-AUTH-02** Proteção só no middleware/proxy (matcher que não cobre a rota, ou Next
   vulnerável ao bypass por `x-middleware-subrequest`, CVE-2025-29927) → ALTO quando alguma
   rota depende **só** do middleware; versão vulnerável sem rota que dependa só dele → BAIXO
@@ -333,4 +332,8 @@ ACE-AZ-01, ACE-AZ-05, ACE-AZ-07, ACE-RLS-01, ACE-RLS-09, ACE-RLS-10, ACE-SEC-01
 - Segredo que não é de acesso (API key de terceiro, token de pagamento) no repo; headers de segurança → auditor-seguranca.
 - Schema, constraints e migrations fora do controle de acesso → auditor-banco.
 - Contrato e validação de payload das rotas → auditor-apis.
-- Validação de tipo/tamanho de upload, malware → auditor-seguranca.
+- Upload: tamanho e caminho → auditor-apis (API-VAL-04) / auditor-acesso (ACE-AZ-09);
+  tipo de arquivo e malware → auditor-seguranca.
+- PATCH × mass assignment: campo de privilégio gravável (`role`, `owner_id`, `tenant_id`)
+  → auditor-acesso (ACE-AZ-04); apagar o que não foi enviado / ausente × `null` →
+  auditor-apis (API-CON-07).

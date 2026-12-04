@@ -61,7 +61,10 @@ próprio preço, servidor vira proxy para a rede interna/metadados da nuvem, web
 forjado marca pedido como pago, cobrança ou pedido duplicado em retry. NÃO VERIFICADO
 nelas não pode passar como aprovado. Nelas, "não se aplica" exige evidência de ausência
 (o `Grep` usado e o resultado vazio), e "na dúvida, o menor nível" não rebaixa a
-gravidade da regra.
+gravidade da regra. Qual vence: a regra 5 do protocolo vence — incerteza real vira
+"a confirmar" em ALTO + "Preciso de você"; o que não rebaixa é a gravidade de um defeito
+confirmado. API-IDEM-00 entra aqui pelo caso BLOQUEANTE (sem verificação); os casos de
+qualidade da verificação seguem a gravidade da própria regra.
 
 ## Como trabalhar
 
@@ -253,11 +256,18 @@ gravidade da regra.
   estado "pendente de reconciliação" que um job resolva → ALTO.
 
 ### Idempotência e webhooks
-- **API-IDEM-00** Webhook sem verificação de assinatura, ou verificação sobre corpo
-  re-serializado (`await req.json()` e depois `JSON.stringify` para o HMAC ou para
-  `stripe.webhooks.constructEvent`; o certo é `await req.text()`/corpo cru), ou
-  comparação de assinatura com `==` em vez de comparação em tempo constante →
-  BLOQUEANTE. Qualquer um forja "pagamento aprovado". Dono: auditor-apis. (Fonte: https://docs.stripe.com/webhooks)
+- **API-IDEM-00** Assinatura de webhook. Dono único: auditor-apis (o auditor-acesso só
+  marca webhook sem verificação nenhuma como ACE-AUTH-01 e remete a qualidade para cá).
+  - Sem verificação de assinatura, ou `if (!sig) return ok()`, ou segredo vazio aceito →
+    **BLOQUEANTE**. Qualquer um forja "pagamento aprovado".
+  - Verificação sobre corpo re-serializado (`await req.json()` antes do HMAC ou de
+    `stripe.webhooks.constructEvent`, depois `JSON.stringify`; o certo é
+    `await req.text()`/corpo cru) → **ALTO**. Não permite forjar (o segredo continua
+    exigido), mas rejeita eventos legítimos quando a serialização difere e perde a
+    integridade do corpo verificado.
+  - Comparação sem tempo constante (`==` em vez de `timingSafeEqual`/`hmac.compare_digest`)
+    ou sem janela de timestamp (replay de evento antigo) → **MÉDIO**.
+  (Fonte: https://docs.stripe.com/webhooks)
 - **API-IDEM-01** Efeito externo disparado por requisição repetível sem chave de
   idempotência (`Idempotency-Key` do cliente, ou chave repassada ao gateway) nem dedupe
   equivalente (constraint única sobre chave natural) → ALTO. Julgue pelo efeito, não
@@ -382,5 +392,9 @@ gravidade da regra.
 - Cache de resposta, `revalidate`, payload pesado → auditor-performance.
 - Limite que só importa em escala (pool, fila, capacidade, dimensionamento de rate limit)
   → auditor-escalabilidade.
-- Segredo de API de terceiro no repo, tipo/conteúdo de upload, headers de segurança →
-  auditor-seguranca.
+- Upload: tamanho e caminho → auditor-apis (API-VAL-04) / auditor-acesso (ACE-AZ-09);
+  tipo de arquivo e malware → auditor-seguranca.
+- PATCH × mass assignment: campo de privilégio gravável (`role`, `owner_id`,
+  `tenant_id`) → auditor-acesso (ACE-AZ-04); apagar o que não foi enviado / ausente ×
+  `null` → auditor-apis (API-CON-07).
+- Segredo de API de terceiro no repo, headers de segurança → auditor-seguranca.
