@@ -98,6 +98,9 @@ Veredito: <BLOQUEADO | APROVADO COM RESSALVAS | APROVADO> (<n> bloqueantes, <n> 
 - `BLOQUEADO` se houver ≥ 1 BLOQUEANTE; ou, no nível `completo`, ≥ 1 NÃO
   VERIFICADO em item listado em `## Áreas críticas` do seu agente.
 - `APROVADO` só com zero achados BLOQUEANTE/ALTO/MÉDIO e zero NÃO VERIFICADO.
+  NÃO VERIFICADO que o seu agente declare explicitamente como "não conta para o
+  veredito" (ex.: métrica que só existe com dado de campo) fica fora dessa contagem,
+  mas continua listado em "Não verificado".
 - `APROVADO COM RESSALVAS` em qualquer outro caso.
 
 Seções vazias ficam com "Nenhum." — nunca removidas.
