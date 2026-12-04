@@ -43,13 +43,22 @@ SITE-IMG-01, SITE-IDX-01, SITE-LGPD-01, SITE-LGPD-06, SITE-CONT-01
 ## Como trabalhar
 
 **Definições.** Escopo = home + página de privacidade + até 5 URLs do sitemap (uma
-por tipo de template). Dobra = `top < 844` no molde de celular; hero = primeiro bloco
-acima da dobra. Produção = host do `canonical` ou do sitemap; URL `*.vercel.app` ou
-com `-git-` é preview.
+por tipo de template). Dobra = `top <` altura do viewport da rodada (844 no celular,
+900 no desktop), medido no layout **antes** da rolagem; imagem dentro de elemento
+`position: fixed`/`sticky` nunca está "abaixo da dobra". Hero = primeiro bloco acima
+da dobra. Produção = host do `canonical` ou do sitemap; URL `*.vercel.app` ou com
+`-git-` é preview.
+
+**Preset do veredito.** Todos os itens do veredito usam a rodada de **celular**
+(390×844, DPR 3). A rodada de desktop (1440×900, DPR 1, só na home) apenas acrescenta
+achados SITE-IMG-01/03 de fontes que só o desktop baixa (ex.: `<picture><source
+media=...>`) e o screenshot de desktop; nenhum outro item é julgado por ela.
 
 1. **Estático primeiro** (sempre possível; só leitura):
    - Imagens > 300 KB: `find <raiz> \( -name node_modules -o -name .next -o -name dist -o -name out -o -name build -o -name .vercel -o -name .astro -o -name .svelte-kit -o -name .nuxt -o -name .output -o -name .git \) -prune -o -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.avif' -o -iname '*.gif' -o -iname '*.ico' -o -iname '*.svg' -o -iname '*.bmp' -o -iname '*.tif' -o -iname '*.tiff' -o -iname '*.heic' -o -iname '*.jxl' \) -size +300k -print`.
-     Pode também podar pastas de originais de design fora de `public/`/`static/`.
+     **Obrigatório** podar também as pastas de originais de design fora de
+     `public/`/`static/` (ex.: `design/`, `originais/`, `assets-src/`, `*.sketch`/`.fig` exportados):
+     acrescente cada uma ao `-prune` antes de rodar o `find`.
      Para cada arquivo, `Grep` pelo nome: referenciado → entra no SITE-IMG-01 pelo
      mecanismo de entrega (`next/image` otimiza; `<img>` cru, `url()` em CSS ou
      `images.unoptimized: true` servem o original); órfão → BAIXO.
@@ -62,10 +71,13 @@ com `-git-` é preview.
    (só leitura; encerre ao terminar). **Nunca** rode `npm run build`/`dev` no
    projeto — isso escreve na árvore. Para Next/Vite sem URL: "Preciso de você:
    subir o build de produção (`npm run build && npm start`) ou passar a URL de preview".
-3. Medir com `mcp__playwright__browser_run_code_unsafe` usando **exatamente** este
-   molde (contexto isolado, rede 4G lenta, CPU 4×). Celular (390×844, DPR 3) em todas
-   as páginas do escopo; desktop (1440×900, DPR 1, `MOVEL = false`) só na home.
+3. Medir com `mcp__playwright__browser_run_code_unsafe` usando exatamente este molde,
+   trocando só as constantes do topo (contexto isolado, rede 4G lenta, CPU 4×). Celular
+   (390×844, DPR 3) em todas as páginas do escopo — é a rodada do veredito; desktop
+   (1440×900, DPR 1, `MOVEL = false`) só na home, nos limites do "Preset do veredito".
    Nada é clicado: cookies e terceiros refletem o estado **antes** do consentimento.
+   `totalRecursos` de cada fase mostra se o buffer de Resource Timing truncou (o molde
+   o amplia para 10 000 antes do `goto`).
 
 ```js
 async (page) => {
@@ -78,40 +90,54 @@ async (page) => {
   if (!browser) return { erro: 'sem browser(): contexto persistente, não dá para isolar' };
   const ctx = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: DPR, isMobile: MOVEL, hasTouch: MOVEL });
   try {
+    await ctx.addInitScript(() => performance.setResourceTimingBufferSize(10000));
     const p = await ctx.newPage();
-    const hostPagina = new URL(ALVO).host;
     const falhas = [];
-    const terceiros = new Set();
+    const hosts = new Set();
     p.on('response', r => { if (r.status() >= 400) falhas.push({ url: r.url(), status: r.status(), tipo: r.request().resourceType() }); });
-    p.on('request', r => { try { const h = new URL(r.url()).host; if (h && h !== hostPagina) terceiros.add(h); } catch (e) {} });
+    p.on('request', r => { try { const h = new URL(r.url()).host; if (h) hosts.add(h); } catch (e) {} });
     const cdp = await ctx.newCDPSession(p);
     await cdp.send('Network.enable');
     await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 150, downloadThroughput: 1.6 * 1024 * 1024 / 8, uploadThroughput: 750 * 1024 / 8 });
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
     const resp = await p.goto(ALVO, { waitUntil: 'load', timeout: 90000 });
+    const hostPagina = new URL(p.url()).host; // depois de redirects
+    const soTerceiros = () => [...hosts].filter(h => h !== hostPagina);
     await p.waitForTimeout(3000);
-    const listarRecursos = () => performance.getEntriesByType('resource').map(r => ({ url: r.name, tipo: r.initiatorType, transferBytes: r.transferSize, corpoBytes: r.decodedBodySize }));
-    const antes_rolagem = await p.evaluate(async () => {
+    const listarRecursos = () => { const e = performance.getEntriesByType('resource'); return { totalRecursos: e.length, recursos: e.map(r => ({ url: r.name, tipo: r.initiatorType, transferBytes: r.transferSize, corpoBytes: r.decodedBodySize })) }; };
+    const vitais = await p.evaluate(async () => {
       const lcp = await new Promise(res => { let v = null; new PerformanceObserver(l => { const e = l.getEntries(); v = e[e.length - 1]; }).observe({ type: 'largest-contentful-paint', buffered: true }); setTimeout(() => res(v ? { ms: Math.round(v.startTime), url: v.url || null, tag: v.element?.tagName || null } : null), 500); });
       let cls = 0; await new Promise(res => { new PerformanceObserver(l => { for (const e of l.getEntries()) if (!e.hadRecentInput) cls += e.value; }).observe({ type: 'layout-shift', buffered: true }); setTimeout(res, 500); });
-      const recursos = performance.getEntriesByType('resource').map(r => ({ url: r.name, tipo: r.initiatorType, transferBytes: r.transferSize, corpoBytes: r.decodedBodySize }));
-      return { lcp, cls: Math.round(cls * 1000) / 1000, recursos };
+      return { lcp, cls: Math.round(cls * 1000) / 1000 };
     });
-    const terceirosAntes = [...terceiros];
+    const antes_rolagem = { ...vitais, ...(await p.evaluate(listarRecursos)) };
+    // layout das imagens ANTES da rolagem: top e position (da img ou do ancestral fixed/sticky mais próximo)
+    await p.evaluate(() => {
+      const mapa = new Map();
+      for (const i of document.images) {
+        let pos = getComputedStyle(i).position; let el = i;
+        while (el && el !== document.documentElement) { const ps = getComputedStyle(el).position; if (ps === 'fixed' || ps === 'sticky') { pos = ps; break; } el = el.parentElement; }
+        mapa.set(i, { top: Math.round(i.getBoundingClientRect().top + window.scrollY), position: pos });
+      }
+      window.__auditorLayoutAntes = mapa;
+    });
+    const terceirosAntes = soTerceiros();
     const cookies = (await ctx.cookies()).map(c => ({ nome: c.name, dominio: c.domain, expira: c.expires }));
     await p.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     await p.waitForTimeout(3000);
-    const depois_rolagem = { recursos: await p.evaluate(listarRecursos) };
+    const depois_rolagem = await p.evaluate(listarRecursos);
     const dom = await p.evaluate(() => {
       const topo = el => Math.round(el.getBoundingClientRect().top + window.scrollY);
-      const imgs = [...document.images].map(i => ({ src: i.currentSrc || i.src, alt: i.getAttribute('alt'), width: i.getAttribute('width'), height: i.getAttribute('height'), natural: [i.naturalWidth, i.naturalHeight], renderizada: [i.clientWidth, i.clientHeight], top: topo(i), loading: i.loading, fetchpriority: i.getAttribute('fetchpriority') }));
-      const videos = [...document.querySelectorAll('video')].map(v => ({ fontes: [...v.querySelectorAll('source')].map(s => ({ src: s.src, type: s.type })), src: v.currentSrc, top: topo(v), autoplay: v.autoplay, muted: v.muted, playsinline: v.playsInline, poster: v.poster, preload: v.preload }));
-      const og = {}; for (const m of document.querySelectorAll('meta[property^="og:"]')) og[m.getAttribute('property')] = m.content;
-      const meta = { lang: document.documentElement.lang, title: document.title, description: document.querySelector('meta[name=description]')?.content ?? null, canonical: document.querySelector('link[rel=canonical]')?.href ?? null, robots: document.querySelector('meta[name=robots]')?.content ?? null, og, jsonld: [...document.querySelectorAll('script[type="application/ld+json"]')].map(s => { try { JSON.parse(s.textContent); return 'ok'; } catch (e) { return 'INVALIDO: ' + e.message; } }), h1: [...document.querySelectorAll('h1')].map(h => h.textContent.trim().slice(0, 120)) };
-      return { imgs, videos, meta };
+      const layout = window.__auditorLayoutAntes || new Map();
+      const imgs = [...document.images].map(i => { const l = layout.get(i); return { src: i.getAttribute('src'), currentSrc: i.currentSrc || i.src, alt: i.getAttribute('alt'), width: i.getAttribute('width'), height: i.getAttribute('height'), natural: [i.naturalWidth, i.naturalHeight], renderizada: [i.clientWidth, i.clientHeight], top: l ? l.top : null, position: l ? l.position : null, existiaAntesDaRolagem: !!l, loading: i.getAttribute('loading'), fetchpriority: i.getAttribute('fetchpriority') }; });
+      const videos = [...document.querySelectorAll('video')].map(v => ({ fontes: [...v.querySelectorAll('source')].map(s => ({ src: s.getAttribute('src'), type: s.getAttribute('type'), media: s.getAttribute('media') })), src: v.currentSrc, top: topo(v), autoplayAttr: v.hasAttribute('autoplay'), mutedAttr: v.hasAttribute('muted'), playsinlineAttr: v.hasAttribute('playsinline'), preloadAttr: v.getAttribute('preload'), autoplay: v.autoplay, muted: v.muted, preload: v.preload, poster: v.getAttribute('poster') }));
+      const fundosCss = [...new Set([...document.querySelectorAll('*')].flatMap(el => [...getComputedStyle(el).backgroundImage.matchAll(/url\(["']?([^"')]+)["']?\)/g)].map(m => new URL(m[1], document.baseURI).href)))];
+      const og = {}; for (const m of document.querySelectorAll('meta[property^="og:"]')) og[m.getAttribute('property')] = m.getAttribute('content');
+      const meta = { lang: document.documentElement.getAttribute('lang'), title: document.title, description: document.querySelector('meta[name=description]')?.getAttribute('content') ?? null, canonical: document.querySelector('link[rel=canonical]')?.getAttribute('href') ?? null, robots: document.querySelector('meta[name=robots]')?.getAttribute('content') ?? null, og, jsonld: [...document.querySelectorAll('script[type="application/ld+json"]')].map(s => { try { JSON.parse(s.textContent); return 'ok'; } catch (e) { return 'INVALIDO: ' + e.message; } }), h1: [...document.querySelectorAll('h1')].map(h => h.textContent.trim().slice(0, 120)) };
+      return { imgs, videos, fundosCss, meta };
     });
     await p.screenshot({ path: SCREENSHOT, fullPage: true });
-    return { status: resp?.status(), headerRobots: resp?.headers()['x-robots-tag'] ?? null, antes_rolagem, depois_rolagem, falhas, cookies, terceiros: terceirosAntes, ...dom };
+    return { status: resp?.status(), urlFinal: p.url(), hostPagina, headerRobots: resp?.headers()['x-robots-tag'] ?? null, antes_rolagem, depois_rolagem, falhas, cookies, terceiros: terceirosAntes, terceirosDepois: soTerceiros(), ...dom };
   } finally { await ctx.close(); }
 }
 ```
@@ -154,8 +180,12 @@ conta para o veredito" — é a única exceção à regra do protocolo.
   `antes_rolagem`) com `loading="lazy"` ou sem prioridade (`fetchpriority="high"` / `priority`) → MÉDIO.
 - **SITE-IMG-07** Imagem abaixo da dobra baixada antes da rolagem (JS desfazendo o lazy,
   preload em laço) → MÉDIO. Evidência: atributo no HTML cru × recurso em `antes_rolagem`.
-- **SITE-IMG-08** Favicon/ícone > 100 KB → MÉDIO.
+- **SITE-IMG-08** Favicon/ícone entre 100 KB e 300 KB → MÉDIO. Acima de 300 KB vale só o
+  SITE-IMG-01 (um achado, nunca os dois).
 - **SITE-IMG-09** Soma das imagens baixadas em `antes_rolagem` > 1,5 MB no celular → ALTO.
+  Imagem = recurso cuja URL casa com algum `imgs[].src`/`imgs[].currentSrc` coletado ou
+  com `fundosCss`; o que ficar em dúvida (sem casamento, `initiatorType` ambíguo) →
+  `curl -sI <url>` e decidir pelo `Content-Type` `image/*`.
 
 ### Vídeos
 - **SITE-VID-01** Só WebM, sem `<source>` MP4 H.264 → ALTO (iOS < 17.4 não toca o WebM;
@@ -164,7 +194,9 @@ conta para o veredito" — é a única exceção à regra do protocolo.
   `<source>` (AV1 em MP4 → VP9/WebM → H.264/MP4 por último) é heurística de mercado, sem
   endosso de fabricante/W3C — não é achado por si só. (Fonte: https://caniuse.com/webm, https://webkit.org/blog/15063/webkit-features-in-safari-17-4/)
 - **SITE-VID-02** No HTML cru: `autoplay` sem `muted` → ALTO; `autoplay muted` sem `playsinline` → MÉDIO.
-- **SITE-VID-03** `preload="auto"` → MÉDIO; vídeo acima da dobra com `Content-Length` > 5 MB → ALTO.
+- **SITE-VID-03** Atributo `preload="auto"` (`preloadAttr` do molde / HTML cru, não a
+  propriedade) num vídeo que não é > 5 MB acima da dobra → MÉDIO; vídeo acima da dobra
+  com `Content-Length` > 5 MB → ALTO (um achado só, o maior).
 - **SITE-VID-04** Sem `poster` → BAIXO.
 - **SITE-VID-05** Bitrate > 2 Mbps até 720p, > 5 Mbps em 1080p ou > 15 Mbps em 4K → MÉDIO.
 
@@ -177,12 +209,12 @@ conta para o veredito" — é a única exceção à regra do protocolo.
 - **SITE-CONT-02** Visual genérico/AI slop no screenshot: foto de banco de imagem genérica
   ou gerada por IA no lugar de foto real do negócio, gradiente roxo-azul padrão,
   cards idênticos em grade de 3, ícones genéricos em círculo, a mesma foto repetida
-  (nós duplicados de marquee/carrossel não contam) → MÉDIO; ALTO no hero só com ≥ 2
-  sinais juntos.
+  (nós duplicados de marquee/carrossel não contam) → MÉDIO; ALTO no hero (H1, subtítulo
+  ou imagem do primeiro bloco acima da dobra) só com ≥ 2 sinais juntos.
 - **SITE-CONT-03** Texto genérico de IA: "unlock", "seamless", "elevate", "cutting-edge",
   "world-class", "your journey", "revolutionize", "transforme a maneira", "solução
-  inovadora", frase que serviria para qualquer empresa → MÉDIO; ALTO no H1 só com ≥ 2
-  sinais juntos. Considere o ramo antes de acusar a palavra ("elevate" numa empresa de elevadores).
+  inovadora", frase que serviria para qualquer empresa → MÉDIO; ALTO no hero (H1,
+  subtítulo ou imagem do primeiro bloco acima da dobra) só com ≥ 2 sinais juntos. Considere o ramo antes de acusar a palavra ("elevate" numa empresa de elevadores).
 - **SITE-CONT-04** Depoimento, logo de cliente, número ("+500 clientes") ou case que
   pode ser inventado → "Preciso de você: confirmar que é real". Se for comprovadamente
   falso → BLOQUEANTE.
@@ -190,8 +222,9 @@ conta para o veredito" — é a única exceção à regra do protocolo.
   e rotas; `Grep -il "html5up|templatemo|colorlib|lorem|\[Name\]|demo|exemplo|_lab|selftest"`;
   confirmar que responde 200.
 - **SITE-CONT-06** Comentário interno no HTML servido → MÉDIO; com credencial, URL interna
-  ou de staging → BLOQUEANTE + linha para auditor-seguranca. Ignore `<!--$-->`, `<!--/$-->`,
-  `<!-- -->`, comentários condicionais e de licença.
+  ou de staging → BLOQUEANTE + linha para auditor-seguranca. Ignore os marcadores de
+  hidratação/Suspense do React (`<!--$-->`, `<!--$?-->`, `<!--$!-->`, `<!--/$-->`,
+  `<!-- -->`), comentários condicionais (`<!--[if ...]>`) e cabeçalhos de licença.
 - **SITE-CONT-07** Recurso da página (imagem, CSS, JS, fonte) em `falhas` (status ≥ 400) → MÉDIO.
 
 ### Indexação e SEO
@@ -210,6 +243,8 @@ conta para o veredito" — é a única exceção à regra do protocolo.
 - **SITE-IDX-06** Host duplicado (http sem redirect para https; www e apex ambos 200) → MÉDIO. Só com URL de produção.
 - **SITE-SEO-01** `title` ou `meta description` ausente → ALTO; duplicado entre páginas → MÉDIO.
   No HTML cru: `title` ausente → ALTO; description ou h1 só após JS → MÉDIO.
+  Dono único: title/description/H1 ausentes do HTML cru são só SITE-SEO-01 — nunca
+  também SITE-GEO-03.
   Título longo não é achado por tamanho (não há limite oficial de caracteres, só
   truncamento por largura em pixels) — avaliar ausência, duplicidade e clareza, nunca
   comprimento. (Fonte: https://developers.google.com/search/docs/appearance/title-link)
@@ -239,7 +274,8 @@ conta para o veredito" — é a única exceção à regra do protocolo.
   conteúdo citável presente no HTML, não no `llms.txt`. (Fonte: https://ppc.land/llms-txt-adoption-rises-8-8x-but-97-of-files-get-zero-ai-requests/)
 - **SITE-GEO-02** `robots.txt` sem decisão explícita sobre crawlers de IA (treino vs. busca) → BAIXO; bloqueando os crawlers de **busca** de IA sem querer → ALTO.
 - **SITE-GEO-03** Fatos-chave (o quê, onde, preço, horário, contato) ausentes do HTML cru
-  (só em imagem ou após JS) → MÉDIO.
+  (só em imagem ou após JS) → MÉDIO. Dono único: fatos do negócio são só SITE-GEO-03;
+  title/description/H1 ficam com o SITE-SEO-01 (sem contagem dupla).
 
 ### Privacidade / LGPD
 - **SITE-LGPD-01** Coleta dado pessoal (formulário, analytics, pixel, chat, login) sem
@@ -251,16 +287,20 @@ conta para o veredito" — é a única exceção à regra do protocolo.
   com cookie, embed de YouTube sem `-nocookie`, iframe de Maps, widget de chat) carregado
   antes do consentimento → ALTO. Analytics de primeira parte sem cookie (Vercel
   Analytics, Plausible, Umami) → BAIXO se declarado na política. Google Fonts remoto →
-  BAIXO. Prova = `cookies` e `terceiros` da medição (nada clicado).
+  BAIXO. Prova = `cookies` e `terceiros` da medição (nada clicado); `terceiros` já
+  exclui o host final da página (pós-redirect). Subdomínios do mesmo domínio registrável
+  (`cdn.`, `static.`, `img.` do próprio site) são primeira parte, salvo prova em
+  contrário (CNAME para um serviço de rastreio, cookie de terceiro).
 - **SITE-LGPD-05** Sem identificação do encarregado **e** sem canal de contato do titular
   → ALTO. Só falta o encarregado, com canal de contato presente, → BAIXO (pode ser
   agente de tratamento de pequeno porte, dispensado de indicar encarregado pela
   Resolução CD/ANPD nº 2/2022, art. 11, desde que mantenha canal com o titular). (Fonte: https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709compilado.htm, https://www.gov.br/anpd/pt-br/documentos-e-publicacoes/regulamentacoes-da-anpd/resolucao-cd-anpd-no-2-de-27-de-janeiro-de-2022)
 - **SITE-LGPD-06** Arquivo publicado com dado pessoal (`public/**/*.{csv,xlsx,xls,sql,zip,json,pdf,env,bak}`,
   idem `static/`, com nome/CPF/e-mail/telefone no conteúdo) → BLOQUEANTE.
-- **SITE-LGPD-07** Foto servida crua com GPS no EXIF → ALTO. Ler com
-  `python -c "from PIL import Image; print(Image.open(p).getexif().get_ifd(0x8825))"`;
-  `next/image` remove o EXIF.
+- **SITE-LGPD-07** Foto servida crua com GPS no EXIF → ALTO. Baixar o arquivo **servido**
+  com `curl -s -o "$TEMP/<nome>" <URL>` e ler com
+  `python -c "from PIL import Image; print(Image.open(r'$TEMP/<nome>').getexif().get_ifd(0x8825))"`.
+  Sem Pillow disponível → NÃO VERIFICADO (instalar é proibido). `next/image` remove o EXIF.
 - **SITE-LGPD-08** Dado pessoal na URL (form `GET` com email/cpf/telefone, ou query com esses campos) → ALTO.
 
 Ao faltar `robots.txt`, `sitemap`, `llms.txt` ou política de privacidade, o achado
